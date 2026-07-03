@@ -141,6 +141,13 @@ Sources/
   - Terminal `/name` lands in the entry's `name`; desktop-app names
     do NOT propagate (the desktop entry has no name field). Fall back
     to transcript-derived titles.
+  - Since CLI 2.1.19x (2026-07) `name` is auto-populated for EVERY
+    session with a derived slug ("malos-23") tagged
+    `nameSource: "derived"`; explicit `/name` entries omit
+    `nameSource`. The registry reader nils out derived names so the
+    transcript title chain (custom-title → ai-title → first prompt)
+    wins — only surface names that encode user intent. Absent or
+    unrecognized nameSource values are trusted.
   - Entries can outlive crashed processes; validate with
     `kill(pid, 0)` before trusting.
   - cwd → `~/.claude/projects/` directory mapping replaces every

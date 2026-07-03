@@ -27,6 +27,15 @@ import OSLog
 // - Terminal /name lands in `name`; desktop-app names do NOT (the
 //   desktop entry simply has no name field). Callers should fall
 //   back to transcript-derived titles.
+//
+// - Since CLI 2.1.19x (2026-07) every session gets an auto-derived
+//   slug name ("malos-23", "claude-code-voice-d2") tagged
+//   `nameSource: "derived"`; explicit /name entries carry no
+//   nameSource field. A name is only worth surfacing when it encodes
+//   user intent, so derived names are dropped here — otherwise the
+//   slug shadows the richer transcript title chain (custom-title →
+//   ai-title → first prompt). Absent or unknown nameSource is
+//   trusted, so a future explicit marker (e.g. "user") keeps working.
 struct ClaudeSessionRegistry: Sendable {
     private static let logger = Logger(subsystem: "me.malob.agentsaloud", category: "SessionRegistry")
 
@@ -87,7 +96,7 @@ struct ClaudeSessionRegistry: Sendable {
                 pid: entry.pid,
                 sessionID: entry.sessionId,
                 cwd: entry.cwd,
-                name: entry.name?.trimmedNonEmpty,
+                name: entry.nameSource == "derived" ? nil : entry.name?.trimmedNonEmpty,
                 activity: entry.status.flatMap(LiveClaudeSession.Activity.init(rawValue:)),
                 startedAt: Date(timeIntervalSince1970: Double(entry.startedAt) / 1000)
             ))
@@ -114,6 +123,7 @@ struct ClaudeSessionRegistry: Sendable {
         let startedAt: Int64
         let entrypoint: String?
         let name: String?
+        let nameSource: String?
         let status: String?
     }
 }

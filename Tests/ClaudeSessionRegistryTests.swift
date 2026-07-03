@@ -16,6 +16,7 @@ struct ClaudeSessionRegistryTests {
         sessionID: String,
         entrypoint: String,
         name: String? = nil,
+        nameSource: String? = nil,
         status: String? = nil
     ) throws {
         var fields = [
@@ -27,6 +28,7 @@ struct ClaudeSessionRegistryTests {
             "\"entrypoint\":\"\(entrypoint)\"",
         ]
         if let name { fields.append("\"name\":\"\(name)\"") }
+        if let nameSource { fields.append("\"nameSource\":\"\(nameSource)\"") }
         if let status { fields.append("\"status\":\"\(status)\"") }
         let json = "{\(fields.joined(separator: ","))}"
         // Keyed by sessionID, not pid: several fixtures share this test
@@ -91,6 +93,30 @@ struct ClaudeSessionRegistryTests {
         #expect(byID["terminal"]?.activity == .busy)
         #expect(byID["desktop"]?.name == nil)
         #expect(byID["desktop"]?.activity == nil)
+    }
+
+    @Test
+    func derivedNamesAreDroppedSoTranscriptTitlesWin() throws {
+        // Since CLI 2.1.19x the registry auto-populates `name` with a
+        // directory slug ("malos-23") tagged nameSource "derived" for
+        // sessions the user never named. Surfacing those would shadow
+        // the richer transcript ai-title, so only names that encode
+        // user intent survive: explicit /name entries (no nameSource
+        // field) and any unknown future source marker.
+        let directory = try makeRegistryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let alivePID = ProcessInfo.processInfo.processIdentifier
+        try writeEntry(in: directory, pid: alivePID, sessionID: "derived", entrypoint: "cli", name: "malos-23", nameSource: "derived")
+        try writeEntry(in: directory, pid: alivePID, sessionID: "explicit", entrypoint: "cli", name: "AI Summit co-sponsors")
+        try writeEntry(in: directory, pid: alivePID, sessionID: "future-source", entrypoint: "cli", name: "Renamed", nameSource: "user")
+
+        let sessions = try #require(ClaudeSessionRegistry(directory: directory).loadLiveSessions())
+        let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.sessionID, $0) })
+
+        #expect(byID["derived"]?.name == nil)
+        #expect(byID["explicit"]?.name == "AI Summit co-sponsors")
+        #expect(byID["future-source"]?.name == "Renamed")
     }
 
     @Test
