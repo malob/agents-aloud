@@ -122,7 +122,7 @@ final class AppModel {
             if let id = selectedSessionID,
                let summary = sessions.first(where: { $0.id == id }) {
                 newMessagesMarkerDate = lastSeenModifiedAtBySession[id]
-                lastSeenModifiedAtBySession[id] = summary.modifiedAt ?? .distantPast
+                lastSeenModifiedAtBySession[id] = summary.activityTimestamp ?? .distantPast
             } else {
                 newMessagesMarkerDate = nil
             }
@@ -948,17 +948,20 @@ final class AppModel {
         return messages[index].id
     }
 
-    // Whether `session` has activity (an mtime advance) the user
-    // hasn't had on screen. Deliberately mtime-based, not parsed-
-    // message-based: the sidebar never parses unselected transcripts,
-    // so "activity" can include tool chatter or the user's own prompt
-    // typed in a terminal — acceptable for "something changed since
-    // you looked." The selected session is never unseen: its updates
-    // render live in the transcript view.
+    // Whether `session` has VISIBLE activity the user hasn't had on
+    // screen. Keyed on activityTimestamp, not the file's mtime:
+    // Claude Code appends bookkeeping records that render nothing
+    // (away_summary recaps, turn_duration), and flagging those as
+    // unread put a dot on an idle session with nothing new to show.
+    // Still coarser than "a new assistant message" — tool chatter and
+    // the user's own prompt typed in a terminal both count, which is
+    // right for "something changed since you looked." The selected
+    // session is never unseen: its updates render live in the
+    // transcript view.
     func hasUnseenActivity(_ session: SessionSummary) -> Bool {
         guard session.id != selectedSessionID else { return false }
         guard let lastSeen = lastSeenModifiedAtBySession[session.id] else { return false }
-        return (session.modifiedAt ?? .distantPast) > lastSeen
+        return (session.activityTimestamp ?? .distantPast) > lastSeen
     }
 
     // Internal (not private) so tests can drive a sidebar refresh
@@ -1019,14 +1022,17 @@ final class AppModel {
             return
         }
 
-        // Merge sort by mtime descending — gives the unified "what am
-        // I working on right now" view. Each source already enforced
-        // its own window (and live Claude sessions are windowless by
+        // Merge sort by last VISIBLE activity descending — gives the
+        // unified "what am I working on right now" view. Sorting on the
+        // file's mtime instead let a bookkeeping append (away_summary
+        // recap, turn_duration) jump an idle session to the top with
+        // nothing new in it. Each source already enforced its own
+        // window (and live Claude sessions are windowless by
         // construction: an open-but-idle session is still a
         // conversation the user is having), so no filtering or
         // padding happens here.
         let loadedSessions = aggregated.sorted {
-            ($0.modifiedAt ?? .distantPast) > ($1.modifiedAt ?? .distantPast)
+            ($0.activityTimestamp ?? .distantPast) > ($1.activityTimestamp ?? .distantPast)
         }
 
         if sessionsState != .loaded(loadedSessions) {
@@ -1046,7 +1052,7 @@ final class AppModel {
         // terminal contains only what they themselves just typed.
         for session in loadedSessions {
             if session.id == selectedSessionID || lastSeenModifiedAtBySession[session.id] == nil {
-                lastSeenModifiedAtBySession[session.id] = session.modifiedAt ?? .distantPast
+                lastSeenModifiedAtBySession[session.id] = session.activityTimestamp ?? .distantPast
             }
         }
 
@@ -1197,10 +1203,10 @@ final class AppModel {
                 // SEEN — pin the frontier here, not just on the 5s
                 // sessions poll, or leaving within the poll gap would
                 // leave a stale "new" line/badge for messages the user
-                // already watched arrive. Pinning to now() is safe in
-                // the mtime domain: commit time upper-bounds the mtime
-                // of everything just rendered, and mtimes are never in
-                // the future.
+                // already watched arrive. Pinning to now() is safe:
+                // commit time upper-bounds the timestamp of everything
+                // just rendered, and neither message timestamps nor
+                // mtimes are ever in the future.
                 lastSeenModifiedAtBySession[sessionID] = Date()
 
                 if !alreadyCurrent {

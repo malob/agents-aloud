@@ -77,7 +77,7 @@ enum ClaudeTranscriptParser {
         var aiTitle: String?
         var firstPrompt: String?
         var projectPath: String?
-        var sawAnyMessage = false
+        var lastActivityAt: Date?
         var droppedLineCount = 0
 
         for lineSlice in rawTranscript.split(whereSeparator: \.isNewline) {
@@ -87,9 +87,20 @@ enum ClaudeTranscriptParser {
                 continue
             }
 
-            if !sawAnyMessage,
-               makeTranscriptMessage(from: entry, using: dateParsers) != nil {
-                sawAnyMessage = true
+            // Every line, not just until the first hit, because we want
+            // the NEWEST visible message rather than merely "is there
+            // one." Reusing makeTranscriptMessage keeps a single
+            // definition of "visible" — deliberately not a cheaper
+            // timestamp-only variant, which would duplicate the isMeta /
+            // interruption-marker / empty-text rules and let them drift.
+            // The extra cost is bounded: this runs over ~20 head lines
+            // plus a 32 KB tail, and only when the mtime cache misses.
+            //
+            // Max rather than last-seen: the scanned text is head lines
+            // followed by a tail chunk, so it is not one contiguous
+            // ordered run.
+            if let message = makeTranscriptMessage(from: entry, using: dateParsers) {
+                lastActivityAt = max(lastActivityAt ?? message.timestamp, message.timestamp)
             }
 
             if let decodedSessionID = normalized(entry.sessionID) {
@@ -125,7 +136,7 @@ enum ClaudeTranscriptParser {
         // Drop sessions that are purely metadata (ai-title / custom-title
         // without any real turns and no first prompt). See the comment on
         // this function for the motivating case.
-        guard sawAnyMessage || firstPrompt != nil else {
+        guard lastActivityAt != nil || firstPrompt != nil else {
             return nil
         }
 
@@ -145,6 +156,7 @@ enum ClaudeTranscriptParser {
             summary: resolvedSummary,
             firstPrompt: firstPrompt,
             modifiedAt: modifiedAt,
+            lastActivityAt: lastActivityAt,
             projectPath: projectPath ?? fallbackProjectPath,
             transcriptURL: fileURL
         )

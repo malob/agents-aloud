@@ -235,6 +235,60 @@ struct ClaudeTranscriptParserTests {
         #expect(summary == nil)
     }
 
+    // Claude Code appends bookkeeping records that render nothing:
+    // `away_summary` recaps (fired while the user is away, so typically
+    // minutes after the last real turn) and `turn_duration`. They still
+    // advance the file's mtime, so sorting or flagging unread on mtime
+    // made an idle session jump to the top of the sidebar wearing an
+    // unread dot with nothing new to show. lastActivityAt has to ignore
+    // them. Record shape verified against CLI 2.1.220.
+    @Test
+    func summarizeTranscriptIgnoresBookkeepingRecordsForLastActivity() {
+        let lastRealTurn = Date(timeIntervalSince1970: 1_713_373_200)  // 2024-04-17T17:00:00Z
+        let fileModifiedAt = Date(timeIntervalSince1970: 1_713_380_000)  // 18:53:20Z, after the recap
+        let rawTranscript = """
+        {"type":"user","uuid":"user-1","timestamp":"2024-04-17T16:59:00Z","sessionId":"session-123","message":{"role":"user","content":"Ship the hold gate."}}
+        {"type":"assistant","uuid":"assistant-1","timestamp":"2024-04-17T17:00:00Z","sessionId":"session-123","message":{"role":"assistant","content":[{"type":"text","text":"Done."}]}}
+        {"type":"system","subtype":"turn_duration","uuid":"sys-1","timestamp":"2024-04-17T17:00:05Z","sessionId":"session-123","content":"42s"}
+        {"type":"system","subtype":"away_summary","uuid":"sys-2","timestamp":"2024-04-17T17:30:00Z","sessionId":"session-123","content":"We built the hold gate. (disable recaps in /config)"}
+        """
+
+        let summary = ClaudeTranscriptParser.summarizeTranscript(
+            rawTranscript,
+            fileURL: URL(fileURLWithPath: "/tmp/project/session-123.jsonl"),
+            modifiedAt: fileModifiedAt,
+            projectMetadataIndex: ProjectMetadataIndex()
+        )
+
+        #expect(summary?.lastActivityAt == lastRealTurn)
+        #expect(summary?.activityTimestamp == lastRealTurn)
+        // modifiedAt keeps mtime semantics — the summary cache key and
+        // the walk's recency window both depend on it.
+        #expect(summary?.modifiedAt == fileModifiedAt)
+    }
+
+    // The live path builds placeholder summaries for sessions whose
+    // JSONL doesn't exist yet (the registry entry lands at process
+    // launch, the transcript only at the first prompt). Those parse no
+    // messages, so activityTimestamp has to fall back to the file's
+    // mtime rather than reading as .distantPast and sinking a
+    // just-started session to the bottom of the sidebar.
+    @Test
+    func activityTimestampFallsBackToModifiedAtWithoutParsedMessages() {
+        let modifiedAt = Date(timeIntervalSince1970: 1_713_373_200)
+        let summary = SessionSummary(
+            id: "session-123",
+            summary: "New session",
+            firstPrompt: nil,
+            modifiedAt: modifiedAt,
+            projectPath: "/tmp/project",
+            transcriptURL: URL(fileURLWithPath: "/tmp/project/session-123.jsonl")
+        )
+
+        #expect(summary.lastActivityAt == nil)
+        #expect(summary.activityTimestamp == modifiedAt)
+    }
+
     // A real session that happens to have only one assistant turn (e.g.
     // --print output piped back) should still be summarized — the filter
     // keys on "no turns AND no user prompt," not on turn count alone.

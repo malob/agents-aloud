@@ -267,6 +267,42 @@ Sources/
   See: [LiveSpeakToastPanel.swift](Sources/Views/LiveSpeakToastPanel.swift),
   [AppModel.swift](Sources/Stores/AppModel.swift)
 
+- **The sidebar sorts, flags unread, and labels relative time on
+  `SessionSummary.activityTimestamp`, NOT the file's mtime.** Claude
+  Code appends bookkeeping records that render nothing:
+  `{"type":"system","subtype":"away_summary"}` recaps (added ~CLI
+  2.1.2xx; fired while the user is AWAY, so typically many minutes
+  after the last real turn — 35 transcripts on this machine currently
+  end with one, the worst 5.9 days past its last visible message) and
+  `turn_duration`. `ClaudeTranscriptParser` already drops them (no
+  `message` envelope) and they never trigger speech, but they do
+  advance the mtime — which used to jump an idle session to the top of
+  the sidebar wearing an unread dot with nothing new to show.
+  `lastActivityAt` is the timestamp of the newest line that parses into
+  a `TranscriptMessage`, computed in `summarizeTranscript`;
+  `activityTimestamp` is `lastActivityAt ?? modifiedAt` so the live
+  path's placeholder summaries (registry entry exists, JSONL doesn't
+  yet) don't sink to `.distantPast`. `modifiedAt` deliberately stays
+  the file mtime — the summary cache key and the walk's recency window
+  both want "when did these bytes change."
+  - Derived from parsed messages rather than a subtype denylist ON
+    PURPOSE: the next bookkeeping record type Anthropic ships is inert
+    without us touching anything.
+  - `summarizeTranscript` now calls `makeTranscriptMessage` on every
+    line instead of short-circuiting at the first hit (it needs the
+    newest, not "is there one"), and takes the MAX timestamp because
+    the scanned text is head lines followed by a tail chunk, not one
+    contiguous ordered run. A cheaper timestamp-only variant was
+    rejected — it would duplicate the isMeta / interruption-marker /
+    empty-text rules and let them drift. Cost is bounded: ~20 head
+    lines plus a 32 KB tail, only on an mtime cache miss.
+  - An older comment on `hasUnseenActivity` claimed the sidebar "never
+    parses unselected transcripts," which was already false —
+    `summarize()` decodes every line of that head+tail window for every
+    session to build the title. Don't let that claim come back.
+  See: [ClaudeTranscriptParser.swift](Sources/Services/ClaudeTranscriptParser.swift),
+  [SessionSummary.swift](Sources/Models/SessionSummary.swift)
+
 - **Transcript tail-signature check before incremental parse.** Claude
   Code writes JSONL append-only but rewind / edit / session-fork can
   rewrite the prefix. Comparing the last ~128 cached bytes against

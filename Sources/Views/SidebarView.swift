@@ -228,20 +228,24 @@ private struct SessionRowView: View {
                         .accessibilityLabel("New activity")
                 }
 
-                if let modifiedAt = session.modifiedAt {
+                // activityTimestamp, not the file's mtime: a bookkeeping
+                // append (away_summary recap, turn_duration) would
+                // otherwise snap this back to "0s" with nothing new to
+                // read.
+                if let activityAt = session.activityTimestamp {
                     // TimelineView so the label ticks while the app idles.
                     // Rows only re-render when sessionsState actually
                     // changes (refreshSessions skips equal writes), so a
                     // bare Text computed at render time would freeze —
                     // "12s" sat unchanged until some other state moved.
                     TimelineView(.periodic(from: .now, by: 30)) { context in
-                        Text(Self.compactRelative(from: modifiedAt, now: context.date))
+                        Text(Self.compactRelative(from: activityAt, now: context.date))
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .layoutPriority(1)
-                    .help(modifiedAt.formatted(date: .abbreviated, time: .shortened))
+                    .help(activityAt.formatted(date: .abbreviated, time: .shortened))
                 }
 
                 // Speaker icon marks Live-Speak-enabled sessions and

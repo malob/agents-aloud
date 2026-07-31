@@ -10,7 +10,23 @@ struct SessionSummary: Identifiable, Hashable {
     let id: String
     let summary: String
     let firstPrompt: String?
+    // The transcript file's mtime. Storage-layer plumbing: cache
+    // validity and the walk's recency window both want "when did these
+    // bytes last change," which is exactly what this is.
     let modifiedAt: Date?
+    // When something the USER CAN SEE last happened — the timestamp of
+    // the newest line that parses into a TranscriptMessage. Distinct
+    // from modifiedAt because Claude Code appends bookkeeping records
+    // that render nothing: `{"type":"system","subtype":"away_summary"}`
+    // recaps (fired while you're away, so typically minutes after the
+    // last real turn) and `turn_duration`. Those advance the mtime, and
+    // sorting or flagging unread on mtime made an idle session jump to
+    // the top of the sidebar wearing an unread dot with nothing new to
+    // show. Deriving this from parsed messages rather than a subtype
+    // denylist means the next bookkeeping record type is inert too.
+    // nil when nothing visible was found in the summarized window;
+    // callers fall back to modifiedAt.
+    let lastActivityAt: Date?
     let projectPath: String
     let transcriptURL: URL
     // Whether a running CLI process currently owns this session.
@@ -26,6 +42,10 @@ struct SessionSummary: Identifiable, Hashable {
         summary: String,
         firstPrompt: String?,
         modifiedAt: Date?,
+        // Defaulted so the Codex path and test fixtures — neither of
+        // which has bookkeeping records to filter — keep mtime
+        // semantics without touching every construction site.
+        lastActivityAt: Date? = nil,
         projectPath: String,
         transcriptURL: URL,
         liveness: SessionLiveness = .notLive
@@ -35,10 +55,15 @@ struct SessionSummary: Identifiable, Hashable {
         self.summary = summary
         self.firstPrompt = firstPrompt
         self.modifiedAt = modifiedAt
+        self.lastActivityAt = lastActivityAt
         self.projectPath = projectPath
         self.transcriptURL = transcriptURL
         self.liveness = liveness
     }
+
+    // What the sidebar sorts and flags unread on. One place for the
+    // fallback so callers can't disagree about it.
+    var activityTimestamp: Date? { lastActivityAt ?? modifiedAt }
 
     var projectName: String {
         let trimmedPath = projectPath.trimmingCharacters(in: .whitespacesAndNewlines)

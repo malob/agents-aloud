@@ -167,6 +167,7 @@ actor ClaudeStorageService {
             summary: live.name ?? summary.summary,
             firstPrompt: summary.firstPrompt,
             modifiedAt: summary.modifiedAt,
+            lastActivityAt: summary.lastActivityAt,
             projectPath: summary.projectPath,
             transcriptURL: summary.transcriptURL,
             liveness: Self.liveness(for: live)
