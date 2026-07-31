@@ -354,6 +354,93 @@ struct SpeechControllerTests {
         #expect(controller.queue.map(\.id) == ["m2"])
     }
 
+    // MARK: - Hold (auto-item gate)
+
+    @Test
+    @MainActor
+    func holdKeepsAutoItemsQueuedInsteadOfPlayingThem() async throws {
+        let (controller, fakeDriver) = makeController()
+        controller.isHoldingAutoItems = true
+
+        controller.insertAuto(messageID: "a1", sourceText: "A1", sessionID: "s")
+
+        // The rewriter still runs under a hold — that's what makes
+        // release instant — so the item goes .ready and just sits there.
+        try await waitUntil { controller.queue.first?.readyText != nil }
+        #expect(controller.currentMessageID == nil)
+        #expect(fakeDriver.startedRequests.isEmpty)
+    }
+
+    @Test
+    @MainActor
+    func releasingHoldPlaysTheWholeBacklogInOrder() async throws {
+        let (controller, fakeDriver) = makeController()
+        controller.isHoldingAutoItems = true
+
+        controller.insertAuto(messageID: "a1", sourceText: "A1", sessionID: "s")
+        controller.insertAuto(messageID: "a2", sourceText: "A2", sessionID: "s")
+        try await waitUntil {
+            controller.queue.count == 2 && controller.queue.allSatisfy { $0.readyText != nil }
+        }
+        #expect(controller.currentMessageID == nil)
+
+        // No collapsing to newest-per-session: everything held plays,
+        // oldest first. Skip/Stop are how you shed a stale backlog.
+        controller.isHoldingAutoItems = false
+
+        try await waitUntil { controller.currentMessageID == "a1" }
+        let firstPlaybackID = try #require(fakeDriver.startedRequests.first?.playbackID)
+        fakeDriver.emit(.didFinish(firstPlaybackID))
+        try await waitUntil { controller.currentMessageID == "a2" }
+    }
+
+    @Test
+    @MainActor
+    func manualSpeakPlaysThroughAHoldEvenFromBehindHeldItems() async throws {
+        // The regression this guards: a held auto item that's already
+        // been rewritten counts as "committed," so indexForManualInsert
+        // puts the manual click BEHIND it. Head-only promotion would
+        // then leave the manual message silent for the whole hold.
+        let (controller, _) = makeController()
+        controller.isHoldingAutoItems = true
+
+        controller.insertAuto(messageID: "a1", sourceText: "A1", sessionID: "s")
+        try await waitUntil { controller.queue.first?.readyText != nil }
+
+        controller.insertManual(messageID: "m1", sourceText: "M1", sessionID: "s")
+        #expect(controller.queue.map(\.id) == ["a1", "m1"])
+
+        // m1 plays despite sitting at index 1; a1 stays held.
+        try await waitUntil { controller.currentMessageID == "m1" }
+        #expect(controller.queue.map(\.id) == ["a1"])
+    }
+
+    @Test
+    @MainActor
+    func holdDoesNotInterruptWhatIsAlreadyPlaying() async throws {
+        // Hold is a gate on the queue, not a transport control:
+        // engaging it mid-utterance leaves the current message alone.
+        let (controller, fakeDriver) = makeController()
+
+        controller.insertAuto(messageID: "a1", sourceText: "A1", sessionID: "s")
+        try await waitUntil { controller.currentMessageID == "a1" }
+
+        controller.isHoldingAutoItems = true
+
+        #expect(controller.currentMessageID == "a1")
+        #expect(controller.isSpeaking)
+        #expect(fakeDriver.stopCallCount == 0)
+
+        // The next auto item does get gated once a1 finishes.
+        controller.insertAuto(messageID: "a2", sourceText: "A2", sessionID: "s")
+        try await waitUntil { controller.queue.first?.readyText != nil }
+        let firstPlaybackID = try #require(fakeDriver.startedRequests.first?.playbackID)
+        fakeDriver.emit(.didFinish(firstPlaybackID))
+
+        #expect(controller.currentMessageID == nil)
+        #expect(controller.queue.map(\.id) == ["a2"])
+    }
+
     // NOTE: the old test that asserted "switching backends stops the
     // active driver + clears the queue" was removed. Under the current
     // architecture the queue is backend-neutral — items don't store

@@ -120,6 +120,29 @@ final class SpeechController {
     @ObservationIgnored private var rewriterTask: Task<Void, Never>?
     @ObservationIgnored private var rewriterTargetID: String?
 
+    // Gate on auto (Live Speak) promotion: "sessions can't interrupt
+    // me while I work." Deliberately NOT a playback state — engaging
+    // it never touches the current utterance, and pause / resume /
+    // stop / skip keep their exact meaning while it's on. Folding it
+    // into pause was considered and rejected: a manual Speak during a
+    // hold would then make the transport button silently change
+    // meaning mid-message (pausing "that message" but reverting to
+    // "held" when it ended).
+    //
+    // Not persisted across launches on purpose. A hold expresses
+    // "right now"; restoring it at launch would silently muzzle the
+    // app with no event to make the state discoverable.
+    var isHoldingAutoItems: Bool = false {
+        didSet {
+            guard oldValue != isHoldingAutoItems else { return }
+            // Releasing flushes the backlog in full, in order. No
+            // collapsing to newest-per-session: skip and stop already
+            // give the user cheap ways to shed a backlog they don't
+            // want, and replay is sometimes the point.
+            promoteNextIfReady()
+        }
+    }
+
     var backend: SpeechBackend = .systemVoice {
         didSet {
             guard oldValue != backend else { return }
@@ -327,7 +350,7 @@ final class SpeechController {
         if currentMessageID == messageID {
             (activeDriver ?? currentDriver).stop()
             playbackState = .idle
-            promoteHeadIfReady()
+            promoteNextIfReady()
             return
         }
         guard let index = queue.firstIndex(where: { $0.id == messageID }) else {
@@ -344,7 +367,7 @@ final class SpeechController {
         if wasRewriterTarget {
             startRewriterIfNeeded()
         }
-        promoteHeadIfReady()
+        promoteNextIfReady()
     }
 
     // Drop queued AUTO items belonging to a specific session but
@@ -409,7 +432,7 @@ final class SpeechController {
     //     it and start the driver.
     private func onQueueChanged() {
         startRewriterIfNeeded()
-        promoteHeadIfReady()
+        promoteNextIfReady()
     }
 
     private func cancelRewriterIfRunning() {
@@ -427,6 +450,12 @@ final class SpeechController {
 
     private func startRewriterIfNeeded() {
         guard rewriterTask == nil else { return }
+        // Held auto items are still rewritten, so releasing a hold
+        // plays immediately instead of eating a CLI round trip. They
+        // can't starve a manual Speak of the rewriter either: manual
+        // inserts land at the committed frontier, which only counts
+        // NON-pending items, so a pending auto item never sits ahead
+        // of a pending manual one.
         guard let targetIdx = queue.firstIndex(where: { $0.rewriteState == .pending }) else {
             return
         }
@@ -462,16 +491,33 @@ final class SpeechController {
 
         // Start on the next .pending item (if any), then try promoting.
         startRewriterIfNeeded()
-        promoteHeadIfReady()
+        promoteNextIfReady()
     }
 
-    private func promoteHeadIfReady() {
+    // Held auto items are not promotion candidates, so this scans past
+    // them rather than stopping at the literal head. That matters:
+    // during a hold the rewriter keeps working, so held auto items go
+    // .ready and become "committed," which pushes a manual Speak
+    // BEHIND them via indexForManualInsert. Head-only promotion would
+    // leave that manual message silent for the entire hold. The
+    // committed-head invariant orders items that can actually play;
+    // a gated item isn't one of them.
+    //
+    // Only the first UNGATED item is considered — we don't scan on
+    // past it for a later ready item, which would reorder playback
+    // behind the user's back. With no hold engaged that first ungated
+    // item is always index 0, i.e. exactly the old behavior.
+    private func promoteNextIfReady() {
         guard playbackState.activePlayback == nil else { return }
-        guard let head = queue.first, case let .ready(text) = head.rewriteState else { return }
+        guard let index = queue.firstIndex(where: { !isGated($0) }) else { return }
+        guard case let .ready(text) = queue[index].rewriteState else { return }
 
-        // Pop head out of the queue and start playback.
-        queue.removeFirst()
-        speak(text: text, item: head)
+        let item = queue.remove(at: index)
+        speak(text: text, item: item)
+    }
+
+    private func isGated(_ item: PendingSpeechItem) -> Bool {
+        isHoldingAutoItems && item.source == .auto
     }
 
     // Build a SpeechRequest from a PendingSpeechItem's ready state and
@@ -516,7 +562,7 @@ final class SpeechController {
             playbackState = .idle
             // Failure drops the current attempt; try promoting the
             // next queued ready item instead of stranding the rest.
-            promoteHeadIfReady()
+            promoteNextIfReady()
         }
     }
 
@@ -596,7 +642,7 @@ final class SpeechController {
         }
 
         playbackState = .idle
-        promoteHeadIfReady()
+        promoteNextIfReady()
     }
 
     private func handleDriverEvent(_ event: SpeechDriverEvent) {

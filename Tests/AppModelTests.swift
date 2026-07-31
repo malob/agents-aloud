@@ -6,21 +6,58 @@ import Testing
 @MainActor
 private final class FakeTranscriptFileWatcher: TranscriptFileWatching {
     private var onChange: (@MainActor @Sendable () -> Void)?
+    private var onFailure: (@MainActor @Sendable (TranscriptFileWatcherError) -> Void)?
+    private(set) var startCount = 0
 
     func startWatching(
         fileURL: URL,
         onChange: @escaping @MainActor @Sendable () -> Void,
         onFailure: @escaping @MainActor @Sendable (TranscriptFileWatcherError) -> Void
     ) {
+        startCount += 1
         self.onChange = onChange
+        self.onFailure = onFailure
     }
 
     func stop() {
         onChange = nil
+        onFailure = nil
     }
 
     func emitChange() {
         onChange?()
+    }
+
+    func emitFailure(_ error: TranscriptFileWatcherError) {
+        onFailure?(error)
+    }
+}
+
+@MainActor
+private final class LiveSpeakToastPresenterSpy: LiveSpeakToastPresenting {
+    private(set) var presentedSessions: [SessionSummary] = []
+    private(set) var turnOffActions: [@MainActor () -> Void] = []
+
+    func presentAutoEnabledToast(
+        for session: SessionSummary,
+        onTurnOff: @escaping @MainActor () -> Void
+    ) {
+        presentedSessions.append(session)
+        turnOffActions.append(onTurnOff)
+    }
+
+    // Only the latest state matters for assertions — the model pushes
+    // on every queue change, so a full history would be mostly noise.
+    private(set) var suspendedSpeechState: SuspendedSpeechState?
+    private(set) var resumeAction: (@MainActor () -> Void)?
+
+    func updateSuspendedSpeech(
+        _ state: SuspendedSpeechState?,
+        onResume: @escaping @MainActor () -> Void,
+        onClear: @escaping @MainActor () -> Void
+    ) {
+        suspendedSpeechState = state
+        resumeAction = onResume
     }
 }
 
@@ -1723,6 +1760,182 @@ struct AppModelTests {
         // without voices loaded gets nil (and would throw
         // noVoiceSelected at the driver).
         #expect(fixture.model.currentVoiceIdentifier == nil)
+    }
+
+    // MARK: - Suspended-speech chip
+
+    @Test
+    @MainActor
+    func suspendedSpeechChipAppearsOnlyOnceSomethingIsWaiting() async throws {
+        let fixture = try makeTestAppModel(transcripts: ["session-1.jsonl": fourMessageTranscript])
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        let spy = LiveSpeakToastPresenterSpy()
+        model.toastPresenter = spy
+
+        await model.start()
+
+        // Holding with an empty queue is deliberately invisible —
+        // nothing is stacking up, so there's nothing to be missed.
+        model.speechController.isHoldingAutoItems = true
+        #expect(spy.suspendedSpeechState == nil)
+
+        // A Live Speak arrival under the hold is what earns the chip
+        // its screen space.
+        model.speechController.insertAuto(
+            messageID: "a1",
+            sourceText: "A1",
+            sessionID: "session-1"
+        )
+        try await waitUntil {
+            spy.suspendedSpeechState == SuspendedSpeechState(reason: .holding, waiting: 1)
+        }
+
+        // Resume from the chip means "make speech go again": the hold
+        // clears and the backlog drains.
+        let resume = try #require(spy.resumeAction)
+        resume()
+        #expect(!model.speechController.isHoldingAutoItems)
+        try await waitUntil { model.speechController.currentMessageID == "a1" }
+        try await waitUntil { spy.suspendedSpeechState == nil }
+    }
+
+    // MARK: - Auto Live Speak for new sessions
+
+    @Test
+    @MainActor
+    func autoLiveSpeakEnablesSessionsAppearingAfterBaseline() async throws {
+        let fixture = try makeTestAppModel(transcripts: ["session-1.jsonl": fourMessageTranscript])
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        let spy = LiveSpeakToastPresenterSpy()
+        model.toastPresenter = spy
+        model.autoLiveSpeakNewSessions = true
+
+        await model.start()
+
+        // Launch baseline: the session already on disk is "existing",
+        // not "new" — no auto-enable, no toast.
+        #expect(model.liveReadSessionIDs.isEmpty)
+        #expect(spy.presentedSessions.isEmpty)
+
+        // A session appearing after the baseline is a newcomer.
+        let sessionTwoTranscript = fourMessageTranscript.replacingOccurrences(of: "session-1", with: "session-2")
+        let url = fixture.projectsRoot
+            .appendingPathComponent("demo-project", isDirectory: true)
+            .appendingPathComponent("session-2.jsonl", isDirectory: false)
+        try sessionTwoTranscript.write(to: url, atomically: true, encoding: .utf8)
+        await model.refreshSessions()
+
+        #expect(model.liveReadSessionIDs == ["session-2"])
+        #expect(spy.presentedSessions.map(\.id) == ["session-2"])
+
+        // A newcomer is a newcomer once — the next refresh doesn't
+        // re-enable or re-toast it.
+        await model.refreshSessions()
+        #expect(spy.presentedSessions.count == 1)
+
+        // The toast's Turn Off action disables exactly that session.
+        let turnOff = try #require(spy.turnOffActions.first)
+        turnOff()
+        #expect(model.liveReadSessionIDs.isEmpty)
+    }
+
+    @Test
+    @MainActor
+    func autoLiveSpeakOffLeavesNewcomersAlone() async throws {
+        let fixture = try makeTestAppModel(transcripts: ["session-1.jsonl": fourMessageTranscript])
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        let spy = LiveSpeakToastPresenterSpy()
+        model.toastPresenter = spy
+
+        // Off is the default — no stored preference reads as disabled.
+        #expect(!model.autoLiveSpeakNewSessions)
+
+        await model.start()
+
+        let sessionTwoTranscript = fourMessageTranscript.replacingOccurrences(of: "session-1", with: "session-2")
+        let url = fixture.projectsRoot
+            .appendingPathComponent("demo-project", isDirectory: true)
+            .appendingPathComponent("session-2.jsonl", isDirectory: false)
+        try sessionTwoTranscript.write(to: url, atomically: true, encoding: .utf8)
+        await model.refreshSessions()
+
+        #expect(model.sessions.count == 2)
+        #expect(model.liveReadSessionIDs.isEmpty)
+        #expect(spy.presentedSessions.isEmpty)
+    }
+
+    @Test
+    @MainActor
+    func autoLiveSpeakReArmsWatcherWhenTranscriptDoesNotExistYet() async throws {
+        // The primary auto-Live-Speak case: a session registers at
+        // launch BEFORE Claude writes any JSONL. The live-read
+        // watcher's ENOENT retries are tuned for the atomic-rename
+        // race and fail terminally on a not-yet-created file — the
+        // pool must drop the dead watcher and re-arm it on the next
+        // sessions refresh, or the auto-enabled session never speaks.
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-AppModelTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        try fileManager.createDirectory(at: projectsRoot, withIntermediateDirectories: true)
+        let registryDirectory = temporaryRoot.appendingPathComponent("registry", isDirectory: true)
+        try fileManager.createDirectory(at: registryDirectory, withIntermediateDirectories: true)
+        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
+        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        defer {
+            removeDefaultsSuite(defaultsSuiteName)
+            try? fileManager.removeItem(at: temporaryRoot)
+        }
+
+        let liveReadWatcher = FakeTranscriptFileWatcher()
+        let model = AppModel(
+            storageService: ClaudeStorageService(projectsRoot: projectsRoot),
+            codexStorageService: sandboxedCodexStorageService(),
+            speechController: SpeechController(),
+            userDefaults: userDefaults,
+            selectedTranscriptWatcher: FakeTranscriptFileWatcher(),
+            liveReadWatcherFactory: { liveReadWatcher },
+            liveSessionRegistry: ClaudeSessionRegistry(directory: registryDirectory),
+            keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
+        )
+        model.autoLiveSpeakNewSessions = true
+
+        await model.start()
+        #expect(model.sessions.isEmpty)
+
+        // A session launches: registry entry exists, JSONL doesn't.
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let entry = "{\"pid\":\(pid),\"sessionId\":\"fresh-session\",\"cwd\":\"/tmp/somewhere\",\"startedAt\":\(Int64(Date().timeIntervalSince1970 * 1000)),\"kind\":\"interactive\",\"entrypoint\":\"cli\",\"status\":\"idle\"}"
+        try entry.write(to: registryDirectory.appendingPathComponent("\(pid).json"), atomically: true, encoding: .utf8)
+        await model.refreshSessions()
+
+        #expect(model.liveReadSessionIDs == ["fresh-session"])
+        #expect(liveReadWatcher.startCount == 1)
+
+        // Terminal ENOENT: the transcript still isn't on disk when
+        // the watcher's rename-race retries run out.
+        liveReadWatcher.emitFailure(.openFailed(fileName: "fresh-session.jsonl", errorNumber: ENOENT))
+
+        // The next refresh pass re-creates the watcher.
+        await model.refreshSessions()
+        #expect(model.liveReadSessionIDs == ["fresh-session"])
+        #expect(liveReadWatcher.startCount == 2)
+    }
+
+    @Test
+    @MainActor
+    func autoLiveSpeakSettingPersistsToUserDefaults() async throws {
+        let fixture = try makeTestAppModel()
+        defer { fixture.cleanup() }
+
+        fixture.model.autoLiveSpeakNewSessions = true
+        #expect(fixture.userDefaults.bool(forKey: "autoLiveSpeakNewSessions"))
+
+        fixture.model.autoLiveSpeakNewSessions = false
+        #expect(!fixture.userDefaults.bool(forKey: "autoLiveSpeakNewSessions"))
     }
 
     // MARK: - Fixtures

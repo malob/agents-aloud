@@ -158,6 +158,115 @@ Sources/
     directory vnode event) and ride the 5s poll instead.
   See: [ClaudeSessionRegistry.swift](Sources/Services/ClaudeSessionRegistry.swift)
 
+- **Auto Live Speak for new sessions (Settings → Live Speak, default
+  off) + undo toast.** Newcomer = a session with no
+  `lastSeenModifiedAtBySession` entry, captured BEFORE the seen-state
+  baseline loop in `refreshSessions`; the first successful refresh
+  after launch baselines instead of enabling. Auto-enable deliberately
+  does NOT seed the known-assistant set: the first successful
+  transcript load seeds it silently (`previousIDs == nil`), so a
+  `--resume`d session never replays history, while a brand-new session
+  seeds empty from the prompt-only load and still speaks the first
+  reply. Because the JSONL usually doesn't exist yet at enable time
+  (registry entry lands at process launch, transcript at first
+  prompt), live-read watchers self-heal: terminal ENOENT drops the
+  watcher from the pool and `reconcileLiveReadWatchers` — called on
+  EVERY refreshSessions pass, not just the selected branch — re-arms
+  it on the 5 s cadence. Without that re-arm the watcher died once
+  and the auto-enabled session never spoke (caught in live
+  verification, 2026-07-03).
+  See: [AppModel.swift](Sources/Stores/AppModel.swift)
+
+- **The Live Speak toast is a non-activating NSPanel whose screen is
+  chosen by MOUSE LOCATION, not `NSScreen.main`.** Hard requirements:
+  render over other apps' full-screen spaces on the display the user
+  is looking at, and never steal focus from the terminal.
+  `.nonactivatingPanel` + `orderFrontRegardless()` (never makeKey),
+  collectionBehavior `[.canJoinAllSpaces, .fullScreenAuxiliary,
+  .ignoresCycle]`, level `.statusBar`. `NSScreen.main` is the screen
+  of THIS app's key window, not the user's — verified live: the toast
+  landed on the MacBook display while the user worked full-screen on
+  the Studio Display. Mouse location is the permission-free attention
+  proxy (reading another app's focused-window screen needs the
+  Accessibility permission). User notifications were rejected: ~5 s
+  banner unless the user changes a System Settings style, suppressed
+  by Focus modes, not keyboard-actionable. Keyboard accept/dismiss is
+  deliberately absent — Enter/Escape would require key-window status,
+  i.e. focus theft mid-typing; the chord-hotkey alternative is in
+  [TODO.md](TODO.md).
+  See: [LiveSpeakToastPanel.swift](Sources/Views/LiveSpeakToastPanel.swift)
+
+- **Hold is a gate on the auto queue, NOT a playback state.**
+  `SpeechController.isHoldingAutoItems` blocks promotion of `.auto`
+  (Live Speak) items only; manual Speak plays through it, engaging it
+  never touches the current utterance, and pause / resume / stop /
+  skip keep their exact meaning while it's on. Folding it into pause
+  was designed and rejected: with manual-plays-through, the transport
+  button would silently change meaning mid-message (pausing "that
+  message," then reverting to "held" when it ended). Load-bearing
+  details:
+  - **`promoteNextIfReady` scans past gated items instead of stopping
+    at the head.** The rewriter keeps running under a hold (so release
+    is instant, not a CLI round trip), which marks held auto items
+    `.ready` — i.e. "committed" — so `indexForManualInsert` puts a
+    manual Speak BEHIND them. Head-only promotion left that manual
+    message silent for the whole hold. It considers only the FIRST
+    ungated item, never scanning further for a later ready one, which
+    would reorder playback behind the user's back. With no hold
+    engaged that first ungated item is index 0, i.e. the old behavior
+    exactly. Covered by
+    `manualSpeakPlaysThroughAHoldEvenFromBehindHeldItems`.
+  - Releasing flushes the backlog in FULL, oldest first. Collapsing to
+    newest-per-session was considered and rejected — replay is
+    sometimes the point, and skip / stop already shed a stale backlog
+    cheaply.
+  - The rewriter needs no hold-aware priority: manual inserts land at
+    `max(committedFrontier + 1, lastManual + 1)` and `committedFrontier`
+    counts only NON-pending items, so a pending auto item can never
+    sit ahead of a pending manual one. An ungated-first branch was
+    written, found unreachable, and removed.
+  - Not persisted across launches: a hold means "right now," and
+    restoring it would silently muzzle the app with no event to make
+    the state discoverable.
+  - The toolbar toggle sits OUTSIDE ContentView's
+    `selectedSession != nil` check — Live Speak runs on sessions that
+    aren't selected, so auto items pile up with no selection at all
+    and a Hold that vanished with the selection would be a dead end.
+  - Keeping a rate-0 `MPNowPlayingInfo` entry alive while held (so the
+    media key could toggle it from the terminal) was designed and
+    rejected: it squats on the system media-key chain indefinitely.
+    Now Playing stays reserved for actual playback, and Hold is
+    app-activated.
+  See: [SpeechController.swift](Sources/Services/SpeechController.swift)
+
+- **The suspended-speech chip is gated on a NON-EMPTY QUEUE, not just
+  on being suspended.** It renders when
+  `(isPaused || isHoldingAutoItems) && queue.count >= 1`, covering
+  both causes with one indicator — a forgotten plain pause already
+  accumulated a silent backlog before Hold existed, because a paused
+  `activePlayback` blocks promotion. Persistent, no auto-dismiss:
+  the failure it exists to catch is pausing, getting absorbed, and
+  finding a ten-minute backlog later. A forgotten pause with an empty
+  queue is deliberately invisible — nothing is waiting to be missed.
+  Two traps, both hit during implementation:
+  - **`presenter?.update(suspendedSpeechState)` never evaluates its
+    argument when the presenter is nil**, which it is at init (the App
+    wires it a beat later). The first `withObservationTracking` pass
+    therefore registered ZERO reads and the chip stayed dead for the
+    entire session. Read the state into a local BEFORE the optional
+    chain. Caught by
+    `suspendedSpeechChipAppearsOnlyOnceSomethingIsWaiting`.
+  - `suspendedSpeechState` reads all three inputs unconditionally
+    before its `guard`, because those reads ARE the observation
+    subscription — short-circuiting one silently stops the chip
+    updating on that property.
+  The chip updates its `NSHostingView.rootView` in place rather than
+  rebuilding its panel (the toasts' approach): it's persistent and its
+  count moves on every arrival, so an orderOut/orderFront cycle per
+  message would visibly flicker.
+  See: [LiveSpeakToastPanel.swift](Sources/Views/LiveSpeakToastPanel.swift),
+  [AppModel.swift](Sources/Stores/AppModel.swift)
+
 - **Transcript tail-signature check before incremental parse.** Claude
   Code writes JSONL append-only but rewind / edit / session-fork can
   rewrite the prefix. Comparing the last ~128 cached bytes against

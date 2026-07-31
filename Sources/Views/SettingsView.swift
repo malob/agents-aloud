@@ -33,6 +33,7 @@ struct SettingsView: View {
             }
 
             speechRateSection
+            liveSpeakSection
             speechOptimizationSection
             transcriptDisplaySection
         }
@@ -131,6 +132,15 @@ struct SettingsView: View {
         case .codexCLI:
             guard !model.isCodexCLIAvailable else { return nil }
             return "`codex` CLI not found on PATH. Install from developers.openai.com/codex or add its directory to PATH; until then, messages will be spoken unchanged."
+        }
+    }
+
+    private var liveSpeakSection: some View {
+        Section("Live Speak") {
+            Toggle("Automatically Live Speak new sessions", isOn: $model.autoLiveSpeakNewSessions)
+            Text("When a session newly appears in the sidebar, Live Speak turns on for it and a small notice appears on screen with the option to turn it back off. Sessions already running when the app launches are unaffected.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 

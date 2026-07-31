@@ -14,6 +14,13 @@ This is a lightweight holding pen for non-urgent issues that are real enough to 
 
 - Revisit the sidebar toolbar issue only if it becomes more noticeable or if a broader AppKit/window-chrome pass happens anyway.
 
+- **Keyboard accept/dismiss for the Live Speak toast.** Deliberately mouse-only in v1:
+  Enter/Escape would require the panel to become key, stealing keyboard focus from the
+  terminal mid-typing — the exact thing the toast exists to avoid. If reaching for the
+  mouse proves annoying, register a chord (e.g. ⌃⌥⌘L) via Carbon `RegisterEventHotKey`
+  scoped to the toast's visible lifetime (no Accessibility prompt, works over
+  full-screen — same mechanism as the transport-hotkeys idea in item C below).
+
 - **"Listening stream" roadmap — steering playback across multiple sessions.** The
   queue is already cross-session (every `PendingSpeechItem` carries `sessionID`); these
   build on that to make the app a multi-source stream you steer rather than a
@@ -31,10 +38,16 @@ This is a lightweight holding pen for non-urgent issues that are real enough to 
     attribution edge handled: `shouldAttributeFirstUtteranceProvider` attributes the
     first utterance only when >1 session is live. No new UI. Shipped alone (B deferred
     until the amplified interruption is shown to actually bite).
-  - **B — Hold / interruption gate.** Explicit Hold where `.auto` items still enqueue
-    but don't auto-promote; manual still plays; a "N waiting" badge; flush on Resume.
-    Optional opt-in: a manual Speak auto-engages Hold. Reframed away from the
-    window-focus idea (fiddly + surprising) toward an explicit, predictable gate.
+  - **B — Hold / interruption gate. DONE (2026-07-30), ear-test pending.**
+    `SpeechController.isHoldingAutoItems` gates `.auto` promotion only; manual Speak
+    plays through; release flushes the backlog in full, oldest first. Toolbar toggle
+    (always visible, not selection-scoped). The "N waiting" badge shipped as the
+    persistent suspended-speech chip instead — a second `LiveSpeakToastPanelPresenter`
+    panel slot covering forgotten plain pauses as well as holds, since a paused
+    `activePlayback` already blocked promotion. Dropped from the original sketch:
+    the manual-Speak-auto-engages-Hold opt-in (no evidence it's wanted yet), and
+    collapsing the backlog to newest-per-session (replay is sometimes the point;
+    skip/stop already shed a stale backlog). Design decisions in CLAUDE.md.
   - **C — control without leaving the terminal.** `MenuBarExtra` (`.window` style) with
     transport + the live queue + a unified reverse-chronological, session-tagged
     "pick-to-speak" list across all live sessions; global hotkeys for transport via

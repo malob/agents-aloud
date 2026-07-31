@@ -2,6 +2,42 @@ import Foundation
 import Observation
 import OSLog
 
+// Presents the floating "Live Speak on" notice when a session is
+// auto-enabled. A protocol seam so AppModel stays AppKit-free and
+// tests can spy on presentations. The onTurnOff closure is the undo:
+// it disables Live Speak for exactly the session the toast named.
+@MainActor
+protocol LiveSpeakToastPresenting: AnyObject {
+    func presentAutoEnabledToast(
+        for session: SessionSummary,
+        onTurnOff: @escaping @MainActor () -> Void
+    )
+
+    // The persistent "speech is suspended and messages are stacking
+    // up" chip. Unlike the auto-enabled toast this doesn't self-
+    // dismiss — its whole job is to still be there ten minutes later
+    // when you've forgotten you paused. nil hides it. Actions are
+    // passed per-call so the presenter keeps holding no reference
+    // back to the model.
+    func updateSuspendedSpeech(
+        _ state: SuspendedSpeechState?,
+        onResume: @escaping @MainActor () -> Void,
+        onClear: @escaping @MainActor () -> Void
+    )
+}
+
+// What the suspended-speech chip renders. Equatable so the presenter
+// can skip rebuilding its panel when nothing user-visible changed.
+struct SuspendedSpeechState: Equatable {
+    enum Reason: Equatable {
+        case paused
+        case holding
+    }
+
+    let reason: Reason
+    let waiting: Int
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -16,6 +52,7 @@ final class AppModel {
     private static let codexCLIEffortKey = "codexCLIEffort"
     private static let codexCLIVerbosityKey = "codexCLIVerbosity"
     private static let showOnlyFinalAssistantMessagesKey = "showOnlyFinalAssistantMessages"
+    private static let autoLiveSpeakNewSessionsKey = "autoLiveSpeakNewSessions"
     static let defaultKeychainService = "me.malob.agentsaloud"
     static let elevenLabsAPIKeyAccount = "elevenlabs_api_key"
     // Default rate when the user hasn't picked one. Matches what the
@@ -134,6 +171,88 @@ final class AppModel {
             guard oldValue != liveReadSessionIDs else { return }
             reconcileLiveReadWatchers()
         }
+    }
+
+    // Auto-start Live Speak for sessions that newly appear in the
+    // sidebar. Off by default — an app that starts speaking unbidden
+    // is a startling first-run experience; users who live with Live
+    // Speak on flip this once in Settings.
+    var autoLiveSpeakNewSessions: Bool {
+        didSet {
+            guard oldValue != autoLiveSpeakNewSessions else { return }
+            userDefaults.set(autoLiveSpeakNewSessions, forKey: Self.autoLiveSpeakNewSessionsKey)
+        }
+    }
+
+    // Wired by the App at launch; nil in tests that don't care about
+    // toasts. Strong: the presenter holds no reference back to the
+    // model (each toast's onTurnOff captures self weakly).
+    //
+    // didSet pushes the chip immediately: this property is
+    // @ObservationIgnored, so assigning it can't wake the observation
+    // loop, and a presenter attached after a suspension had already
+    // begun would otherwise show nothing until the next queue change.
+    @ObservationIgnored var toastPresenter: (any LiveSpeakToastPresenting)? {
+        didSet { pushSuspendedSpeechState() }
+    }
+
+    // Non-nil only when speech is stuck AND something is stacking up
+    // behind it. A forgotten pause with an empty queue is deliberately
+    // invisible — there's nothing waiting to be missed, so the chip
+    // would be pure noise; it appears the moment a session produces
+    // something.
+    var suspendedSpeechState: SuspendedSpeechState? {
+        // All three are read unconditionally before the guard: these
+        // reads are exactly what withObservationTracking subscribes
+        // to, so short-circuiting one would silently stop the chip
+        // updating when that property changes.
+        let waiting = speechController.queue.count
+        let isPaused = speechController.isPaused
+        let isHolding = speechController.isHoldingAutoItems
+
+        guard waiting > 0 else { return nil }
+        if isPaused { return SuspendedSpeechState(reason: .paused, waiting: waiting) }
+        if isHolding { return SuspendedSpeechState(reason: .holding, waiting: waiting) }
+        return nil
+    }
+
+    // The chip's Resume means one thing regardless of why speech
+    // stopped: make it go again. Clearing the hold without also
+    // resuming a paused utterance (or vice versa) would leave the chip
+    // on screen having apparently done nothing.
+    func resumeSuspendedSpeech() {
+        speechController.isHoldingAutoItems = false
+        if speechController.isPaused {
+            speechController.resume()
+        }
+    }
+
+    // Mirrors NowPlayingCoordinator's observation pattern. The chip is
+    // an AppKit panel, not a SwiftUI view, so there's no body to
+    // re-evaluate — state has to be pushed at it.
+    private func trackSuspendedSpeech() {
+        withObservationTracking { [weak self] in
+            self?.pushSuspendedSpeechState()
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.trackSuspendedSpeech()
+            }
+        }
+    }
+
+    private func pushSuspendedSpeechState() {
+        // Read BEFORE the optional chain, not as an argument to it.
+        // The presenter is nil at init (the App wires it a beat
+        // later), and `presenter?.update(suspendedSpeechState)` never
+        // evaluates its argument in that case — so the very first
+        // withObservationTracking pass registered no reads at all and
+        // the chip stayed dead for the whole session.
+        let state = suspendedSpeechState
+        toastPresenter?.updateSuspendedSpeech(
+            state,
+            onResume: { [weak self] in self?.resumeSuspendedSpeech() },
+            onClear: { [weak self] in self?.stopPlayback() }
+        )
     }
 
     // True while the speech controller has anything in its queue — a
@@ -419,6 +538,10 @@ final class AppModel {
         // plain read yields the right default with no presence check.
         showOnlyFinalAssistantMessages = userDefaults.bool(forKey: Self.showOnlyFinalAssistantMessagesKey)
 
+        // autoLiveSpeakNewSessions pref. Same default-false-as-missing
+        // shape as the toggle above.
+        autoLiveSpeakNewSessions = userDefaults.bool(forKey: Self.autoLiveSpeakNewSessionsKey)
+
         // ElevenLabs prefs. Log-then-swallow keychain read failures so init
         // still succeeds (e.g. sandboxed test run, user denied ACL). Without
         // the log, a user whose key silently "disappears" across launches
@@ -534,6 +657,8 @@ final class AppModel {
         // gestures, media keys). Held weak-in / strong-out: the
         // coordinator keeps a weak ref to `self` and we retain it.
         nowPlayingCoordinator = NowPlayingCoordinator(model: self)
+
+        trackSuspendedSpeech()
     }
 
     // Swap the speech text processor based on the user's selected mode.
@@ -744,10 +869,20 @@ final class AppModel {
                 )
             }
             liveReadSessionIDs.insert(selectedSessionID)
-        } else if liveReadSessionIDs.contains(selectedSessionID) {
-            liveReadSessionIDs.remove(selectedSessionID)
-            speechController.drainAutoQueue(for: selectedSessionID)
+        } else {
+            disableLiveRead(for: selectedSessionID)
         }
+    }
+
+    // Disable Live Speak for a specific session and drain its queued
+    // auto items so "stop reading me new messages" actually stops.
+    // Session-ID-based (unlike the selection-coupled toggle above)
+    // because the toast's Turn Off targets a session the user may
+    // never have selected.
+    func disableLiveRead(for sessionID: SessionSummary.ID) {
+        guard liveReadSessionIDs.contains(sessionID) else { return }
+        liveReadSessionIDs.remove(sessionID)
+        speechController.drainAutoQueue(for: sessionID)
     }
 
     func playMessage(_ message: TranscriptMessage) {
@@ -898,6 +1033,11 @@ final class AppModel {
             sessionsState = .loaded(loadedSessions)
         }
 
+        // Sessions entering the sidebar for the first time, captured
+        // BEFORE the seen-state loop below baselines them. Feeds the
+        // auto-Live-Speak hook after the bookkeeping settles.
+        let newcomers = loadedSessions.filter { lastSeenModifiedAtBySession[$0.id] == nil }
+
         // Seen-state bookkeeping for the unseen-activity badge: the
         // selected session stays continuously seen (its updates render
         // live in the transcript view), and a session entering the
@@ -923,14 +1063,61 @@ final class AppModel {
             liveReadSessionIDs = survivingLiveReadIDs
         }
 
+        // After sessionsState is committed (reconcileLiveReadWatchers
+        // reads `sessions`, so newcomers must already be in it) and
+        // after the surviving-IDs cleanup (so a fresh insert isn't
+        // immediately intersected away).
+        autoEnableLiveSpeak(for: newcomers)
+
+        // Every pass, not only the selected branch: live-read watchers
+        // that died on ENOENT (transcript not written yet) removed
+        // themselves from the pool, and this is what re-creates them
+        // on the poll cadence until the file exists.
+        reconcileLiveReadWatchers()
+
         if let selectedSessionID, loadedSessions.contains(where: { $0.id == selectedSessionID }) {
             updateSelectedTranscriptObservation()
-            reconcileLiveReadWatchers()
             return
         }
 
         // didSet on selectedSessionID handles transcriptState + watcher cleanup.
         selectedSessionID = nil
+    }
+
+    // First successful sidebar refresh baselines rather than enables:
+    // sessions already running when the app launches aren't "new".
+    // Deliberately NOT flipped on the all-sources-failed early return
+    // — a transient first-load failure shouldn't make everything look
+    // like a newcomer on the recovery tick, but it also shouldn't
+    // burn the baseline.
+    @ObservationIgnored private var hasBaselinedSessionList = false
+
+    // Auto-start Live Speak for sessions that just entered the sidebar
+    // (setting-gated), and surface the undo toast for each. The
+    // known-assistant set is deliberately left unseeded: the first
+    // successful transcript load initializes it WITHOUT enqueueing
+    // (previousIDs == nil in refreshTranscript), so a resumed session
+    // never replays history — only messages arriving after that first
+    // load are spoken. For a brand-new session the first load lands
+    // before any assistant reply exists (the user's prompt creates the
+    // JSONL), seeding an empty set, so the first reply still speaks.
+    private func autoEnableLiveSpeak(for newcomers: [SessionSummary]) {
+        guard hasBaselinedSessionList else {
+            hasBaselinedSessionList = true
+            return
+        }
+        guard autoLiveSpeakNewSessions else { return }
+
+        let toEnable = newcomers.filter { !liveReadSessionIDs.contains($0.id) }
+        guard !toEnable.isEmpty else { return }
+
+        liveReadSessionIDs.formUnion(toEnable.map(\.id))
+        for session in toEnable {
+            logger.info("Auto-enabled Live Speak for new session \(session.id, privacy: .public)")
+            toastPresenter?.presentAutoEnabledToast(for: session) { [weak self] in
+                self?.disableLiveRead(for: session.id)
+            }
+        }
     }
 
     // Refresh a session's transcript state. Live Speak eligibility is
@@ -1154,6 +1341,29 @@ final class AppModel {
                 },
                 onFailure: { [weak self] error in
                     guard let self else { return }
+                    // A brand-new session's JSONL may not exist yet
+                    // (auto-enabled at registry appearance, before the
+                    // first prompt is written). The watcher's ENOENT
+                    // retries are tuned for the atomic-rename race,
+                    // not file creation — so treat terminal ENOENT as
+                    // "not yet": drop the dead watcher and let the
+                    // next refreshSessions pass re-arm it, mirroring
+                    // how the selected watcher re-arms via
+                    // updateSelectedTranscriptObservation on the poll.
+                    // (Terminal ENOENT arrives async from the retry
+                    // task, never synchronously inside startWatching,
+                    // so mutating the maps here can't corrupt the
+                    // reconcile loop below.)
+                    if case let .openFailed(_, errorNumber) = error, errorNumber == ENOENT {
+                        self.liveReadWatchers[sessionID]?.stop()
+                        self.liveReadWatchers.removeValue(forKey: sessionID)
+                        self.liveReadRefreshTasks[sessionID]?.cancel()
+                        self.liveReadRefreshTasks.removeValue(forKey: sessionID)
+                        self.logger.debug(
+                            "Transcript not present yet for \(transcriptURL.path, privacy: .public); live-read watcher re-arms on next refresh"
+                        )
+                        return
+                    }
                     self.logger.error(
                         "Live-read watcher error for \(transcriptURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
                     )

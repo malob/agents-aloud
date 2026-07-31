@@ -3,12 +3,14 @@ import SwiftUI
 @main
 struct AgentsAloudApp: App {
     @State private var model = AppModel()
+    @State private var toastPresenter = LiveSpeakToastPanelPresenter()
 
     var body: some Scene {
         WindowGroup("Agents Aloud") {
             ContentView(model: model)
                 .frame(minWidth: 1020, minHeight: 720)
                 .task {
+                    model.toastPresenter = toastPresenter
                     await model.start()
                 }
                 // Space as play/pause via .onKeyPress rather than a

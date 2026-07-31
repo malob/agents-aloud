@@ -36,11 +36,24 @@ struct ContentView: View {
         // An earlier version of this file hid it to let the in-body
         // header visually flow into the chrome; now that the header
         // is gone we want the standard macOS toolbar strip back.
+        // Reads left-to-right as transport, then the two auto-speech
+        // policy toggles. Hold is split out of the selection check
+        // rather than living inside it: Live Speak is per-session but
+        // runs without that session being selected, so auto messages
+        // can pile up with nothing selected at all, and a Hold that
+        // vanished with the selection would be a dead end.
         .toolbar {
             if model.selectedSession != nil {
                 ToolbarItem(placement: .primaryAction) {
                     PlaybackControlsView(model: model)
                 }
+            }
+
+            ToolbarItem(placement: .primaryAction) {
+                HoldToggle(controller: model.speechController)
+            }
+
+            if model.selectedSession != nil {
                 ToolbarItem(placement: .primaryAction) {
                     Toggle(isOn: Binding(
                         get: { liveReadIsOnForSelectedSession },
@@ -87,6 +100,33 @@ struct ContentView: View {
 
     private var hasActiveBanner: Bool {
         model.errorMessage != nil || model.speechController.playbackError != nil
+    }
+}
+
+// Gate on Live Speak interruptions. Intentionally a separate control
+// from the transport group next to it: it says nothing about what's
+// currently playing, and its glyph avoids the transport pause bars so
+// the two don't read as the same idea.
+private struct HoldToggle: View {
+    @Bindable var controller: SpeechController
+
+    var body: some View {
+        Toggle(isOn: $controller.isHoldingAutoItems) {
+            Label("Hold", systemImage: "hand.raised.fill")
+        }
+        .toggleStyle(.button)
+        .help(helpText)
+    }
+
+    private var helpText: String {
+        guard controller.isHoldingAutoItems else {
+            return "Hold new Live Speak messages instead of speaking them right away. Messages you play yourself still speak."
+        }
+        let waiting = controller.queue.count
+        guard waiting > 0 else {
+            return "Stop holding. New Live Speak messages will speak as they arrive."
+        }
+        return "Stop holding and play the \(waiting) waiting message\(waiting == 1 ? "" : "s")."
     }
 }
 
