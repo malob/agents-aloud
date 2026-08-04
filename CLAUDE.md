@@ -232,6 +232,11 @@ Sources/
     `selectedSession != nil` check — Live Speak runs on sessions that
     aren't selected, so auto items pile up with no selection at all
     and a Hold that vanished with the selection would be a dead end.
+    The transport group (pause / stop / next) lives outside the check
+    for the same reason: audio can be playing with nothing selected
+    (launch, or a live session dropping out of the sidebar), and its
+    buttons already self-disable when idle. Only the per-session Live
+    Speak toggle stays selection-gated.
   - Keeping a rate-0 `MPNowPlayingInfo` entry alive while held (so the
     media key could toggle it from the terminal) was designed and
     rejected: it squats on the system media-key chain indefinitely.

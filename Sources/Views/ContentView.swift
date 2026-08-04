@@ -37,16 +37,17 @@ struct ContentView: View {
         // header visually flow into the chrome; now that the header
         // is gone we want the standard macOS toolbar strip back.
         // Reads left-to-right as transport, then the two auto-speech
-        // policy toggles. Hold is split out of the selection check
-        // rather than living inside it: Live Speak is per-session but
-        // runs without that session being selected, so auto messages
-        // can pile up with nothing selected at all, and a Hold that
-        // vanished with the selection would be a dead end.
+        // policy toggles. Transport and Hold render regardless of
+        // selection: Live Speak is per-session but runs without that
+        // session being selected, so audio can be playing (and auto
+        // messages piling up) with nothing selected at all — on launch,
+        // or after a live session drops out of the sidebar. Controls
+        // that vanished with the selection would strand that playback.
+        // Only the Live Speak toggle is selection-gated, because it
+        // configures the selected session specifically.
         .toolbar {
-            if model.selectedSession != nil {
-                ToolbarItem(placement: .primaryAction) {
-                    PlaybackControlsView(model: model)
-                }
+            ToolbarItem(placement: .primaryAction) {
+                PlaybackControlsView(model: model)
             }
 
             ToolbarItem(placement: .primaryAction) {
