@@ -68,7 +68,8 @@ enum ClaudeTranscriptParser {
         _ rawTranscript: String,
         fileURL: URL,
         modifiedAt: Date,
-        projectMetadataIndex: ProjectMetadataIndex
+        projectMetadataIndex: ProjectMetadataIndex,
+        deepScannedCustomTitle: String? = nil
     ) -> SessionSummary? {
         let decoder = JSONDecoder()
         let dateParsers = ISO8601DateParsers()
@@ -145,8 +146,15 @@ enum ClaudeTranscriptParser {
             forFilePath: fileURL.path,
             sessionID: sessionID
         )
+        // Window-parsed custom-title first: the scanned text covers EOF,
+        // so a record found here is at least as new as the deep-scanned
+        // one. The deep scan (whole-file, see TranscriptCustomTitleScanner)
+        // ranks second and still beats ai-title — a rename buried past the
+        // summarize window is user intent; the ai-titles Claude keeps
+        // appending after it are stale.
         let resolvedSummary =
             normalized(customTitle)
+            ?? normalized(deepScannedCustomTitle)
             ?? normalized(aiTitle)
             ?? normalized(sessionMetadata?.summary)
             ?? summarizedPrompt(firstPrompt, fallback: sessionID)

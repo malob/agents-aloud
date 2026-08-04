@@ -520,6 +520,171 @@ struct ClaudeStorageServiceTests {
         """
     }
 
+    // A rename whose sole custom-title record sits past the 20-line head
+    // and more than 32 KB before EOF must still title the sidebar row.
+    // This is the dormant-session desktop rename shape: one custom-title
+    // record, never re-affirmed, with stale ai-title records appended
+    // after it (observed CLI 2.1.219, 2026-08). Without the deep scan,
+    // the tail-window ai-title wins and the rename never shows.
+    @Test
+    func sidebarTitleUsesCustomTitleBuriedBeyondTheSummarizeWindow() async throws {
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        try buriedRenameTranscript(customTitle: "My real name")
+            .write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        let sessions = try await service.loadSessions()
+        #expect(sessions.first?.summary == "My real name")
+    }
+
+    @Test
+    func sidebarTitlePicksUpARenameAppendedAfterTheInitialLoad() async throws {
+        // Exercises the incremental resume path: the first load scans the
+        // whole file and finds no custom-title; the rename then lands in
+        // the appended region, which is all the second scan reads.
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        try (generatedTranscript(messageCount: 30) + aiTitleLine(title: "Auto title"))
+            .write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        let beforeRename = try await service.loadSessions()
+        #expect(beforeRename.first?.summary == "Auto title")
+
+        // The rename, then enough further traffic to bury it past the
+        // tail window — the shape a later refresh actually sees.
+        try await Task.sleep(for: .milliseconds(50))  // ensure mtime advances
+        let handle = try FileHandle(forWritingTo: transcriptURL)
+        try handle.seekToEnd()
+        var appended = customTitleLine(title: "Renamed later")
+        for index in 30..<330 {
+            appended += generatedLine(index: index)
+        }
+        appended += aiTitleLine(title: "Auto title")
+        try handle.write(contentsOf: Data(appended.utf8))
+        try handle.close()
+
+        let afterRename = try await service.loadSessions()
+        #expect(afterRename.first?.summary == "Renamed later")
+    }
+
+    @Test
+    func sidebarTitlePrefersTheNewestCustomTitleWhenSeveralExist() async throws {
+        // The re-affirm case: an old rename deep in the file, a newer one
+        // near EOF. The tail-window parse must win over the deep scan.
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        try (buriedRenameTranscript(customTitle: "Old name") + customTitleLine(title: "New name"))
+            .write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        let sessions = try await service.loadSessions()
+        #expect(sessions.first?.summary == "New name")
+    }
+
+    @Test
+    func sidebarTitleIgnoresCustomTitleTextInsideMessageContent() async throws {
+        // A message QUOTING a custom-title record (this very bug being
+        // discussed in a session, say) JSON-escapes the inner quotes, so
+        // the raw-byte scan must not match it — and even a matched line
+        // only counts when the record itself decodes as type
+        // custom-title.
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        let quotingLine = #"{"type":"user","uuid":"user-q","timestamp":"2026-04-17T17:10:00Z","sessionId":"session-1","cwd":"/tmp/demo-project","message":{"role":"user","content":"Why does {\"type\":\"custom-title\",\"customTitle\":\"Fake name\"} not show up?"}}"# + "\n"
+        try (generatedTranscript(messageCount: 4) + quotingLine + aiTitleLine(title: "Auto title"))
+            .write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        let sessions = try await service.loadSessions()
+        #expect(sessions.first?.summary == "Auto title")
+    }
+
+    @Test
+    func sidebarTitleDropsAStaleCustomTitleAfterTheFileIsRewritten() async throws {
+        // Session fork / rewind can replace the file wholesale. A shrink
+        // resets the scan state, so a custom-title that only existed in
+        // the discarded content must not linger.
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        try buriedRenameTranscript(customTitle: "Doomed name")
+            .write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        let beforeRewrite = try await service.loadSessions()
+        #expect(beforeRewrite.first?.summary == "Doomed name")
+
+        try await Task.sleep(for: .milliseconds(50))  // ensure mtime advances
+        try (generatedTranscript(messageCount: 6) + aiTitleLine(title: "Fresh auto title"))
+            .write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let afterRewrite = try await service.loadSessions()
+        #expect(afterRewrite.first?.summary == "Fresh auto title")
+    }
+
+    // ~30 real turns, the rename, then enough further turns (~60 KB)
+    // that the custom-title sits beyond both the 20-line head and the
+    // 32 KB tail of the summarize window, with a stale ai-title in the
+    // tail trying to win.
+    private func buriedRenameTranscript(customTitle: String) -> String {
+        var transcript = generatedTranscript(messageCount: 30)
+        transcript += customTitleLine(title: customTitle)
+        for index in 30..<330 {
+            transcript += generatedLine(index: index)
+        }
+        transcript += aiTitleLine(title: "Stale auto title")
+        return transcript
+    }
+
+    private func customTitleLine(title: String) -> String {
+        #"{"type":"custom-title","customTitle":"\#(title)","sessionId":"session-1"}"# + "\n"
+    }
+
+    private func aiTitleLine(title: String) -> String {
+        #"{"type":"ai-title","aiTitle":"\#(title)","sessionId":"session-1"}"# + "\n"
+    }
+
     private var appendedLine: String {
         #"{"type":"user","uuid":"user-2","timestamp":"2026-04-17T17:00:02Z","sessionId":"session-1","message":{"role":"user","content":"Follow-up prompt."}}"# + "\n"
     }

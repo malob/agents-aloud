@@ -303,6 +303,35 @@ Sources/
   See: [ClaudeTranscriptParser.swift](Sources/Services/ClaudeTranscriptParser.swift),
   [SessionSummary.swift](Sources/Models/SessionSummary.swift)
 
+- **Sidebar custom titles need a whole-file scan; the summarize
+  window alone is not enough.** The head+tail summarize (20 lines +
+  32 KB) leaned on Claude re-affirming `custom-title` roughly once
+  per assistant turn, which keeps the newest record near EOF — true
+  for in-session renames (surveyed 2026-08: every other renamed
+  transcript on this machine had 15–594 records, the last within
+  ~32 KB of EOF). The hole: renaming a DORMANT session from the
+  desktop app's sidebar writes exactly ONE custom-title record, and
+  the resumed process never re-affirms it — it keeps appending stale
+  `ai-title` records instead (observed CLI 2.1.219: 8 stale
+  ai-titles after the lone custom-title, which sat 397 KB before
+  EOF, so the sidebar showed the auto title over the user's rename).
+  `TranscriptCustomTitleScanner` closes it: a raw byte search for
+  `"custom-title"` — content collisions are impossible because
+  in-string quotes are JSON-escaped, and every hit is validated by
+  decoding just its containing line — run incrementally per path:
+  whole file once per session per launch (~30 ms for 4 MB, measured),
+  then only appended bytes per refresh, with a 128-byte prefix
+  signature (same idea as the transcript cache's tail signature) that
+  resets the scan when rewind / fork rewrites the prefix. Title chain:
+  window-parsed custom-title → deep-scanned custom-title → ai-title →
+  metadata → first prompt; the window-parsed one wins because the
+  window covers EOF, so its record is at least as new as anything the
+  scan saw. Don't "simplify" the ai-title accumulator to last-wins
+  parity with custom-title, and don't trust ai-title recency at all —
+  Claude keeps emitting stale ai-titles after a rename.
+  See: [TranscriptCustomTitleScanner.swift](Sources/Support/TranscriptCustomTitleScanner.swift),
+  [ClaudeStorageService.swift](Sources/Services/ClaudeStorageService.swift)
+
 - **Transcript tail-signature check before incremental parse.** Claude
   Code writes JSONL append-only but rewind / edit / session-fork can
   rewrite the prefix. Comparing the last ~128 cached bytes against

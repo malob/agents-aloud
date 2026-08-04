@@ -8,6 +8,7 @@ actor ClaudeStorageService {
     private var sessionSummaryCache: [String: CachedSessionSummary] = [:]
     private var transcriptCache: [String: CachedTranscript] = [:]
     private var projectMetadataCache: [String: CachedProjectMetadata] = [:]
+    private var customTitleScanStates: [String: CustomTitleScanState] = [:]
 
     init(
         projectsRoot: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -85,6 +86,7 @@ actor ClaudeStorageService {
         sessionSummaryCache = sessionSummaryCache.filter { validPaths.contains($0.key) }
         transcriptCache = transcriptCache.filter { validPaths.contains($0.key) }
         projectMetadataCache = projectMetadataCache.filter { validProjectPaths.contains($0.key) }
+        customTitleScanStates = customTitleScanStates.filter { validPaths.contains($0.key) }
 
         return sessions
     }
@@ -220,7 +222,23 @@ actor ClaudeStorageService {
         }
 
         let metadata = try loadProjectMetadataIndex(for: projectURL)
-        guard let summary = try await Self.summarize(candidate: candidate, metadata: metadata) else {
+        // Deep custom-title scan runs only on summary-cache misses (an
+        // unchanged file can't have grown a rename) and is incremental:
+        // full file once per session per launch, then only appended
+        // bytes. See TranscriptCustomTitleScanner for why the head+tail
+        // window alone misses dormant-session renames.
+        let scanState = PerfLog.time("Storage.customTitleScan") {
+            TranscriptCustomTitleScanner.scan(
+                url: candidate.url,
+                resumingFrom: customTitleScanStates[candidate.url.path]
+            )
+        }
+        customTitleScanStates[candidate.url.path] = scanState
+        guard let summary = try await Self.summarize(
+            candidate: candidate,
+            metadata: metadata,
+            deepScannedCustomTitle: scanState.latestCustomTitle
+        ) else {
             return nil
         }
         sessionSummaryCache[candidate.url.path] = CachedSessionSummary(
@@ -283,13 +301,19 @@ actor ClaudeStorageService {
     //   - Head (first N lines via URL.lines): first user message
     //     (L2-3), optional ai-title (L6-7), cwd (any record).
     //   - Tail (final ~32KB via FileHandle): the most recent
-    //     `custom-title` record, which Claude writes whenever the
-    //     user renames a session AND re-affirms periodically as the
-    //     session continues. The first rename can be thousands of
-    //     lines deep, but the *most recent* custom-title is always
-    //     near the end of the file (frequency observed: roughly one
-    //     per assistant turn). Reading the tail catches it without
-    //     forcing us to parse everything in between.
+    //     `custom-title` record in the common case — while a session
+    //     is running, Claude re-affirms the custom title roughly once
+    //     per assistant turn, so the newest record rides near EOF.
+    //
+    // The tail assumption is NOT sufficient on its own: a dormant
+    // session renamed from the desktop app gets exactly one
+    // custom-title record that Claude never re-affirms, and it drifts
+    // past the tail window as the session grows. The caller closes
+    // that hole by passing `deepScannedCustomTitle` from
+    // TranscriptCustomTitleScanner's whole-file incremental scan;
+    // a custom-title parsed from the window still wins over it (the
+    // window covers EOF, so its record is at least as new as anything
+    // the scan saw).
     //
     // The parser's customTitle/aiTitle accumulators are last-wins,
     // so feeding it head + tail (including the rare overlap on small
@@ -303,7 +327,8 @@ actor ClaudeStorageService {
 
     private nonisolated static func summarize(
         candidate: TranscriptCandidate,
-        metadata: ProjectMetadataIndex
+        metadata: ProjectMetadataIndex,
+        deepScannedCustomTitle: String?
     ) async throws -> SessionSummary? {
         var headLines: [String] = []
         for try await line in candidate.url.lines {
@@ -317,7 +342,8 @@ actor ClaudeStorageService {
             combined,
             fileURL: candidate.url,
             modifiedAt: candidate.modifiedAt,
-            projectMetadataIndex: metadata
+            projectMetadataIndex: metadata,
+            deepScannedCustomTitle: deepScannedCustomTitle
         )
     }
 
