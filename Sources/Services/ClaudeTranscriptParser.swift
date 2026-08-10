@@ -177,6 +177,28 @@ enum ClaudeTranscriptParser {
         )
     }
 
+    // True if any line parses into a user/assistant message the
+    // transcript view would render. The storage layer uses this to
+    // decide whether its summarize tail window reached real content —
+    // a single multi-MB tool-result line can fill any fixed window
+    // with bytes that render nothing. Short-circuits on the first hit,
+    // and reuses makeTranscriptMessage so "visible" has exactly one
+    // definition.
+    static func containsVisibleMessage(_ rawTranscript: String) -> Bool {
+        let decoder = JSONDecoder()
+        let dateParsers = ISO8601DateParsers()
+        for lineSlice in rawTranscript.split(whereSeparator: \.isNewline) {
+            guard let data = String(lineSlice).data(using: .utf8),
+                  let entry = try? decoder.decode(TranscriptLine.self, from: data) else {
+                continue
+            }
+            if makeTranscriptMessage(from: entry, using: dateParsers) != nil {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func makeTranscriptMessage(
         from entry: TranscriptLine,
         using dateParsers: ISO8601DateParsers

@@ -663,6 +663,45 @@ struct ClaudeStorageServiceTests {
         #expect(afterRewrite.first?.summary == "Fresh auto title")
     }
 
+    // A single >32 KB record that renders nothing (giant tool results,
+    // base64 screenshots) used to fill the fixed summarize tail, so
+    // lastActivityAt fell back to whatever the 20-line head saw — an
+    // actively-working session showed as days idle and sank to the
+    // bottom of the sidebar. The tail must widen until it reaches a
+    // visible message.
+    @Test
+    func sidebarActivityTimestampSurvivesGiantToolResultRecordsInTheTail() async throws {
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        // 30 visible messages (newest outside the 20-line head), one
+        // final visible message a full minute later — generatedLine
+        // timestamps differ only in sub-millisecond fractions that
+        // collapse to equal Dates, so the assertion needs a genuinely
+        // distinct instant — then a 48 KB meta record that renders
+        // nothing and swallows the whole default 32 KB tail window.
+        var transcript = generatedTranscript(messageCount: 30)
+        transcript += #"{"type":"user","uuid":"msg-final","timestamp":"2026-04-17T17:01:00Z","sessionId":"session-1","message":{"role":"user","content":"The newest visible message."}}"#
+            + "\n"
+        transcript += #"{"type":"user","isMeta":true,"message":{"role":"user","content":""#
+            + String(repeating: "x", count: 48 * 1024) + "\"}}\n"
+        try transcript.write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        let sessions = try await service.loadSessions()
+        let summary = try #require(sessions.first)
+
+        let expected = try #require(ISO8601DateFormatter().date(from: "2026-04-17T17:01:00Z"))
+        #expect(summary.lastActivityAt == expected)
+    }
+
     // Old-format (≤2.1.219) rename cycle: the process re-affirms the
     // CURRENT rename, so renaming A → B → back to A must show A. The
     // ai-title record marks the file old-format, where last-wins (not

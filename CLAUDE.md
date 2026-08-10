@@ -301,6 +301,15 @@ Sources/
     rejected — it would duplicate the isMeta / interruption-marker /
     empty-text rules and let them drift. Cost is bounded: ~20 head
     lines plus a 32 KB tail, only on an mtime cache miss.
+  - **The summarize tail WIDENS (doubling from 32 KB) until it holds
+    at least one visible message** or covers the whole file. A single
+    multi-MB record that renders nothing (base64 screenshots in tool
+    results) can fill any fixed window, which pinned lastActivityAt
+    at the head's era — observed live 2026-08-10: a session with
+    constant computer-use traffic showed "6d" and sat at the bottom
+    of the sidebar while actively working. Widened reads happen only
+    on cache misses and log a `Storage.summarize widenedTailTo=` Perf
+    mark; don't shrink this back to a fixed window.
   - An older comment on `hasUnseenActivity` claimed the sidebar "never
     parses unselected transcripts," which was already false —
     `summarize()` decodes every line of that head+tail window for every

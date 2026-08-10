@@ -352,7 +352,32 @@ actor ClaudeStorageService {
             headLines.append(line)
             if headLines.count >= summaryHeadLineLimit { break }
         }
-        let tailLines = try await readTailLines(of: candidate.url, fromBackBytes: summaryTailMaxBytes)
+
+        // Widen the tail until it holds at least one visible message or
+        // covers the whole file. A fixed tail is not enough for
+        // lastActivityAt: a single multi-MB tool-result line can fill
+        // any fixed window with bytes that render nothing, which used
+        // to pin lastActivityAt at the head's era — an actively-working
+        // session showed as days idle and sank to the bottom of the
+        // sidebar (observed live 2026-08-10: a session with constant
+        // tool traffic labeled "6d"). Doubling from 32 KB keeps the
+        // common case cheap; widened reads happen only on a summarize
+        // cache miss, and the exponential retry totals at most 2x the
+        // final window.
+        let fileSize = (try? candidate.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        var tailBytes = summaryTailMaxBytes
+        var tailLines: [String]
+        while true {
+            tailLines = try await readTailLines(of: candidate.url, fromBackBytes: tailBytes)
+            if tailBytes >= fileSize
+                || ClaudeTranscriptParser.containsVisibleMessage(tailLines.joined(separator: "\n")) {
+                break
+            }
+            tailBytes *= 2
+        }
+        if tailBytes != summaryTailMaxBytes {
+            PerfLog.mark("Storage.summarize widenedTailTo=\(tailBytes)")
+        }
 
         let combined = (headLines + tailLines).joined(separator: "\n")
         return ClaudeTranscriptParser.summarizeTranscript(
