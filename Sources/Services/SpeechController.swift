@@ -312,6 +312,49 @@ final class SpeechController {
         onQueueChanged()
     }
 
+    // MARK: - Settings voice preview
+
+    // One-shot sample for the Settings window: plays immediately through
+    // the current backend / voice / rate so tuning isn't blind. Inserted
+    // pre-`.ready` so the rewriter never sees it (the point is to hear
+    // engine + voice + rate, not to spend a 5-10s CLI round trip), and
+    // `.manual` so it plays through a Hold. If something is already
+    // playing (or paused) the current utterance is skipped — same
+    // semantics as Next, the rest of the queue is untouched — because a
+    // preview click means "let me hear it now."
+    //
+    // The sentinel sessionID matches no real session, so the label
+    // provider returns nil and the "From <session>." attribution cue is
+    // naturally skipped.
+    static let previewMessageID = "settings-voice-preview"
+    static let previewSampleText =
+        "Here's how Agents Aloud sounds right now. Adjust the voice and speech rate until this is comfortable to listen to."
+
+    var isPreviewing: Bool {
+        playbackState.activePlayback?.messageID == Self.previewMessageID
+    }
+
+    func speakPreview() {
+        guard !isQueuedOrActive(messageID: Self.previewMessageID) else { return }
+        let item = PendingSpeechItem(
+            id: Self.previewMessageID,
+            sourceText: Self.previewSampleText,
+            rewriteState: .ready(Self.previewSampleText),
+            source: .manual,
+            sessionID: Self.previewMessageID
+        )
+        queue.insert(item, at: 0)
+        if let current = currentMessageID {
+            cancel(messageID: current)
+        } else {
+            onQueueChanged()
+        }
+    }
+
+    func stopPreview() {
+        cancel(messageID: Self.previewMessageID)
+    }
+
     // MARK: - Playback controls
 
     func pause() {
@@ -581,6 +624,10 @@ final class SpeechController {
     }
 
     private func shouldAttribute(_ item: PendingSpeechItem) -> Bool {
+        // The Settings preview belongs to no session — never cue it,
+        // even if a label provider happens to answer for its sentinel
+        // sessionID.
+        guard item.id != Self.previewMessageID else { return false }
         guard let previous = lastPlayedSessionID else {
             // No prior context (stream start, or just after stop()).
             // Only orient the listener when the source is genuinely

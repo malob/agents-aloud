@@ -63,7 +63,6 @@ struct AgentsAloudApp: App {
 
         Settings {
             SettingsView(model: model)
-                .frame(width: 480)
         }
     }
 

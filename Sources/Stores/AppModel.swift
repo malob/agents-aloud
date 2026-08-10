@@ -304,6 +304,41 @@ final class AppModel {
         }
     }
 
+    // Settings feedback for the API key field: whether the stored key
+    // has been proven to work. The voice-list fetch doubles as the
+    // validation probe — a key that lists voices is a key that can
+    // synthesize speech.
+    enum ElevenLabsKeyValidation: Equatable {
+        case notConfigured
+        case checking
+        case valid(voiceCount: Int)
+        case failed(String)
+    }
+
+    private(set) var elevenLabsKeyValidation: ElevenLabsKeyValidation = .notConfigured
+
+    func reloadElevenLabsVoices() {
+        applyElevenLabsAPIKey()
+    }
+
+    // The settings row wants one readable line, not the raw API body
+    // that ClientError.errorDescription carries for the error banner
+    // (a 401 there includes the whole JSON error payload). Network
+    // errors pass through — URLError descriptions are already human.
+    private static func keyValidationFailureMessage(for error: Error) -> String {
+        guard case let ElevenLabsClient.ClientError.http(status, _) = error else {
+            return error.localizedDescription
+        }
+        switch status {
+        case 401:
+            return "ElevenLabs rejected this key. Check it in your ElevenLabs dashboard."
+        case 403:
+            return "This key is missing a required permission."
+        default:
+            return "ElevenLabs request failed (HTTP \(status))."
+        }
+    }
+
     var preferredElevenLabsVoiceID: String? {
         didSet {
             guard oldValue != preferredElevenLabsVoiceID else {
@@ -710,17 +745,23 @@ final class AppModel {
             // attempt to use it fails fast with an auth error surfaced
             // through the existing playback-error banner.
             speechController.elevenLabsDriver.replaceClient(ElevenLabsClient(apiKey: ""))
+            elevenLabsKeyValidation = .notConfigured
             return
         }
 
         speechController.elevenLabsDriver.replaceClient(ElevenLabsClient(apiKey: key))
+        elevenLabsKeyValidation = .checking
         elevenLabsVoiceRefreshTask = Task { [weak self] in
             guard let self else { return }
             do {
                 try await speechController.elevenLabsDriver.refreshVoices()
+                elevenLabsKeyValidation = .valid(
+                    voiceCount: speechController.elevenLabsDriver.availableVoices.count
+                )
             } catch is CancellationError {
-                // Replaced by a newer refresh; nothing to report.
+                // Replaced by a newer refresh, which owns the state now.
             } catch {
+                elevenLabsKeyValidation = .failed(Self.keyValidationFailureMessage(for: error))
                 // Only banner the error if ElevenLabs is actually the
                 // active backend — otherwise a stale key reload in the
                 // background shouldn't blast the user with a toast.

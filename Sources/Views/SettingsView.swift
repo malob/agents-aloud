@@ -1,6 +1,33 @@
 import SwiftUI
 
+// Standard macOS toolbar-tabbed Settings. Three panes grouped by what
+// they govern: what you hear (Speech), what gets spoken (Rewriter),
+// how the app behaves (General). Replaced a single ~3-screenful
+// scrolling Form — each pane now fits without scrolling.
+//
+// Each tab sets an explicit frame: a grouped Form has no intrinsic
+// height, so without one the Settings window picks an arbitrary squat
+// size and scrolls anyway. Heights are empirical (checked visually per
+// tab state) and conditional where a pane's section count changes with
+// a picker selection.
 struct SettingsView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        TabView {
+            GeneralSettingsTab(model: model)
+                .tabItem { Label("General", systemImage: "gearshape") }
+
+            SpeechSettingsTab(model: model)
+                .tabItem { Label("Speech", systemImage: "speaker.wave.2.fill") }
+
+            RewriterSettingsTab(model: model)
+                .tabItem { Label("Rewriter", systemImage: "wand.and.stars") }
+        }
+    }
+}
+
+private struct SpeechSettingsTab: View {
     @Bindable var model: AppModel
     @State private var apiKeyDraft: String = ""
     @FocusState private var apiKeyFocused: Bool
@@ -22,134 +49,24 @@ struct SettingsView: View {
 
             if model.preferredSpeechBackend == .elevenLabs {
                 elevenLabsAPIKeySection
-            }
 
-            // Voice picker is only meaningful for ElevenLabs — SystemVoice
-            // routes through the voice the user picked in System Settings.
-            if model.preferredSpeechBackend == .elevenLabs {
+                // Voice picker is only meaningful for ElevenLabs —
+                // SystemVoice routes through the voice the user picked
+                // in System Settings.
                 Section("Voice") {
-                    voicePickerForCurrentBackend
+                    elevenLabsVoicePicker
                 }
             }
 
             speechRateSection
-            liveSpeakSection
-            speechOptimizationSection
-            transcriptDisplaySection
         }
         .formStyle(.grouped)
-        .padding()
+        .frame(
+            width: 520,
+            height: model.preferredSpeechBackend == .elevenLabs ? 640 : 400
+        )
         .onAppear {
             apiKeyDraft = model.elevenLabsAPIKey ?? ""
-        }
-    }
-
-    @ViewBuilder
-    private var speechOptimizationSection: some View {
-        Section("Speech Text Optimization") {
-            Picker("Rewriter", selection: $model.speechTextOptimizationMode) {
-                ForEach(SpeechTextOptimization.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-
-            Text(model.speechTextOptimizationMode.detailText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            // Surface availability problems as a second-line hint
-            // beneath the picker so users who've selected an unavailable
-            // backend understand why playback isn't getting rewritten.
-            if let unavailabilityMessage {
-                Label(unavailabilityMessage, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-
-            if model.speechTextOptimizationMode == .claudeCLI {
-                Picker("Model", selection: $model.claudeCLIModel) {
-                    ForEach(ClaudeCLIModel.allCases) { claudeModel in
-                        Text(claudeModel.displayName).tag(claudeModel)
-                    }
-                }
-
-                Text(model.claudeCLIModel.detailText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Picker("Effort", selection: $model.claudeCLIEffort) {
-                    ForEach(ClaudeCLIEffort.allCases) { effort in
-                        Text(effort.displayName).tag(effort)
-                    }
-                }
-
-                Text(model.claudeCLIEffort.detailText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            if model.speechTextOptimizationMode == .codexCLI {
-                Picker("Model", selection: $model.codexCLIModel) {
-                    ForEach(CodexCLIModel.allCases) { codexModel in
-                        Text(codexModel.displayName).tag(codexModel)
-                    }
-                }
-
-                Text(model.codexCLIModel.detailText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Picker("Effort", selection: $model.codexCLIEffort) {
-                    ForEach(CodexCLIEffort.allCases) { effort in
-                        Text(effort.displayName).tag(effort)
-                    }
-                }
-
-                Text(model.codexCLIEffort.detailText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Picker("Verbosity", selection: $model.codexCLIVerbosity) {
-                    ForEach(CodexCLIVerbosity.allCases) { verbosity in
-                        Text(verbosity.displayName).tag(verbosity)
-                    }
-                }
-
-                Text(model.codexCLIVerbosity.detailText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var unavailabilityMessage: String? {
-        switch model.speechTextOptimizationMode {
-        case .off:
-            return nil
-        case .claudeCLI:
-            guard !model.isClaudeCLIAvailable else { return nil }
-            return "`claude` CLI not found on PATH. Install from claude.ai/code or add its directory to PATH; until then, messages will be spoken unchanged."
-        case .codexCLI:
-            guard !model.isCodexCLIAvailable else { return nil }
-            return "`codex` CLI not found on PATH. Install from developers.openai.com/codex or add its directory to PATH; until then, messages will be spoken unchanged."
-        }
-    }
-
-    private var liveSpeakSection: some View {
-        Section("Live Speak") {
-            Toggle("Automatically Live Speak new sessions", isOn: $model.autoLiveSpeakNewSessions)
-            Text("When a session newly appears in the sidebar, Live Speak turns on for it and a small notice appears on screen with the option to turn it back off. Sessions already running when the app launches are unaffected.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var transcriptDisplaySection: some View {
-        Section("Transcript Display") {
-            Toggle("Show only final assistant messages", isOn: $model.showOnlyFinalAssistantMessages)
-            Text("When on, the transcript shows only the natural turn-end replies — drafts, conclusions, answers — and hides the in-between work-in-progress chatter (tool calls, scratchpad reasoning). Off shows every assistant message including intermediate ones.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -165,16 +82,49 @@ struct SettingsView: View {
                     }
                 }
 
+            keyValidationStatus
+
             Text("Stored in the macOS Keychain. Press Return or click away to save.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
     }
 
+    // The voice-list fetch doubles as key validation, so this row is
+    // the field's live "did it work" answer.
     @ViewBuilder
-    private var voicePickerForCurrentBackend: some View {
-        // SystemVoice has no app-level voice picker; the parent gates
-        // this section so we only render the ElevenLabs branch here.
+    private var keyValidationStatus: some View {
+        switch model.elevenLabsKeyValidation {
+        case .notConfigured:
+            EmptyView()
+        case .checking:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Checking key…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        case let .valid(voiceCount):
+            Label(
+                "Key verified — \(voiceCount) voice\(voiceCount == 1 ? "" : "s") loaded.",
+                systemImage: "checkmark.circle.fill"
+            )
+            .font(.caption)
+            .foregroundStyle(.green)
+        case let .failed(message):
+            Label(message, systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.orange)
+            Button("Try Again") {
+                model.reloadElevenLabsVoices()
+            }
+            .font(.caption)
+        }
+    }
+
+    @ViewBuilder
+    private var elevenLabsVoicePicker: some View {
         let voices = model.speechController.availableVoices
         if voices.isEmpty {
             Text(model.elevenLabsAPIKey?.isEmpty == false
@@ -237,12 +187,25 @@ struct SettingsView: View {
                 }
             }
 
+            previewButton
+
             if model.preferredSpeechBackend == .elevenLabs {
                 Text("ElevenLabs speech is generated at its natural pace and time-stretched on your Mac, so the full range applies.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var previewButton: some View {
+        Button(model.speechController.isPreviewing ? "Stop Preview" : "Preview Voice") {
+            if model.speechController.isPreviewing {
+                model.speechController.stopPreview()
+            } else {
+                model.speechController.speakPreview()
+            }
+        }
+        .help("Speak a short sample with the current engine, voice, and rate. The rewriter is skipped.")
     }
 
     private func saveAPIKey() {
@@ -253,5 +216,149 @@ struct SettingsView: View {
         }
 
         model.elevenLabsAPIKey = newValue
+    }
+}
+
+private struct RewriterSettingsTab: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        Form {
+            Section("Speech Text Optimization") {
+                Picker("Rewriter", selection: $model.speechTextOptimizationMode) {
+                    ForEach(SpeechTextOptimization.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                Text(model.speechTextOptimizationMode.detailText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                // Surface availability problems as a second-line hint
+                // beneath the picker so users who've selected an unavailable
+                // backend understand why playback isn't getting rewritten.
+                if let unavailabilityMessage {
+                    Label(unavailabilityMessage, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            if model.speechTextOptimizationMode == .claudeCLI {
+                claudeCLISection
+            }
+
+            if model.speechTextOptimizationMode == .codexCLI {
+                codexCLISection
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520, height: tabHeight)
+    }
+
+    private var tabHeight: CGFloat {
+        switch model.speechTextOptimizationMode {
+        case .off: return 240
+        case .claudeCLI: return 460
+        case .codexCLI: return 560
+        }
+    }
+
+    @ViewBuilder
+    private var claudeCLISection: some View {
+        Section("Claude CLI") {
+            Picker("Model", selection: $model.claudeCLIModel) {
+                ForEach(ClaudeCLIModel.allCases) { claudeModel in
+                    Text(claudeModel.displayName).tag(claudeModel)
+                }
+            }
+
+            Text(model.claudeCLIModel.detailText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Picker("Effort", selection: $model.claudeCLIEffort) {
+                ForEach(ClaudeCLIEffort.allCases) { effort in
+                    Text(effort.displayName).tag(effort)
+                }
+            }
+
+            Text(model.claudeCLIEffort.detailText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var codexCLISection: some View {
+        Section("Codex CLI") {
+            Picker("Model", selection: $model.codexCLIModel) {
+                ForEach(CodexCLIModel.allCases) { codexModel in
+                    Text(codexModel.displayName).tag(codexModel)
+                }
+            }
+
+            Text(model.codexCLIModel.detailText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Picker("Effort", selection: $model.codexCLIEffort) {
+                ForEach(CodexCLIEffort.allCases) { effort in
+                    Text(effort.displayName).tag(effort)
+                }
+            }
+
+            Text(model.codexCLIEffort.detailText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Picker("Verbosity", selection: $model.codexCLIVerbosity) {
+                ForEach(CodexCLIVerbosity.allCases) { verbosity in
+                    Text(verbosity.displayName).tag(verbosity)
+                }
+            }
+
+            Text(model.codexCLIVerbosity.detailText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var unavailabilityMessage: String? {
+        switch model.speechTextOptimizationMode {
+        case .off:
+            return nil
+        case .claudeCLI:
+            guard !model.isClaudeCLIAvailable else { return nil }
+            return "`claude` CLI not found on PATH. Install from claude.ai/code or add its directory to PATH; until then, messages will be spoken unchanged."
+        case .codexCLI:
+            guard !model.isCodexCLIAvailable else { return nil }
+            return "`codex` CLI not found on PATH. Install from developers.openai.com/codex or add its directory to PATH; until then, messages will be spoken unchanged."
+        }
+    }
+}
+
+private struct GeneralSettingsTab: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        Form {
+            Section("Live Speak") {
+                Toggle("Automatically Live Speak new sessions", isOn: $model.autoLiveSpeakNewSessions)
+                Text("When a session newly appears in the sidebar, Live Speak turns on for it and a small notice appears on screen with the option to turn it back off. Sessions already running when the app launches are unaffected.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Transcript Display") {
+                Toggle("Show only final assistant messages", isOn: $model.showOnlyFinalAssistantMessages)
+                Text("When on, the transcript shows only the natural turn-end replies — drafts, conclusions, answers — and hides the in-between work-in-progress chatter (tool calls, scratchpad reasoning). Off shows every assistant message including intermediate ones.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520, height: 340)
     }
 }
