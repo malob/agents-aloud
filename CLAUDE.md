@@ -334,17 +334,31 @@ Sources/
   byte-identical in shape to a real rename (verified 2026-08-10: a
   rename appears once mid-file with stale auto re-affirms before and
   after it, so "last record wins" showed the rename briefly and then
-  regressed on the next turn). The scanner therefore resolves by
-  FIRST occurrence: the winner is the distinct title whose first
-  occurrence is latest in the file — auto re-affirms start at session
-  birth so they never displace a later-introduced rename, and on
-  pre-2.1.222 transcripts the rule collapses to the old last-wins
-  behavior exactly. Title chain: deep-scanned custom-title →
-  window-parsed custom-title (fallback only; the head+tail window is
-  non-contiguous, no ordering rule is sound there) → ai-title →
+  regressed on the next turn). The scanner reads BOTH record types
+  and resolves format-conditionally (rule shapes hardened by a Codex
+  adversarial review, 2026-08-10):
+  - File has ai-title records (old/mixed format): last custom-title
+    whose string no ai-title record has carried. Pre-2.1.222
+    processes re-affirm the CURRENT rename, so last-wins is sound
+    there (including A→B→A rename cycles), and discounting known-auto
+    strings survives the cross-version resume where a 2.1.222 process
+    re-affirms the stale pre-rename auto title as custom-titles.
+  - No ai-title records anywhere (pure 2.1.222+): the distinct title
+    whose FIRST occurrence is latest — auto re-affirms start at
+    session birth, so they never displace a later-introduced rename.
+  Validated against ground truth: all 12 desktop-store sessions with
+  `titleSource: user` resolve to exactly the desktop's title. Known
+  accepted misses (need the discarded titleSource to resolve):
+  new-format rename back to a previously-introduced string, and a
+  rename exactly matching an old ai-title string. Title chain:
+  deep-scanned custom-title → window-parsed custom-title (fallback
+  only; the head+tail window is non-contiguous, no ordering rule is
+  sound there) → ai-title (FIRST-wins in-window, deliberately) →
   metadata → first prompt. Don't trust ai-title OR custom-title
-  recency. If per-record intent is ever needed authoritatively, the
-  desktop app's private store has it — `~/Library/Application
+  recency. A failed scan pass throws, keeps its checkpoint, and
+  skips the summary cache so the next refresh retries. If per-record
+  intent is ever needed authoritatively, the desktop app's private
+  store has it — `~/Library/Application
   Support/Claude/claude-code-sessions/*/*/local_*.json` carries
   `cliSessionId`, `title`, and `titleSource: user|auto` — but it's
   undocumented, desktop-only, and split across account-scoped

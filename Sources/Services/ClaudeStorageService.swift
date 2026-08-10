@@ -222,18 +222,32 @@ actor ClaudeStorageService {
         }
 
         let metadata = try loadProjectMetadataIndex(for: projectURL)
-        // Deep custom-title scan runs only on summary-cache misses (an
+        // Deep title scan runs only on summary-cache misses (an
         // unchanged file can't have grown a rename) and is incremental:
         // full file once per session per launch, then only appended
         // bytes. See TranscriptCustomTitleScanner for why the head+tail
-        // window alone misses dormant-session renames.
-        let scanState = PerfLog.time("Storage.customTitleScan") {
-            TranscriptCustomTitleScanner.scan(
-                url: candidate.url,
-                resumingFrom: customTitleScanStates[candidate.url.path]
+        // window alone misses dormant-session renames. A scan I/O
+        // failure keeps the previous state (its checkpoint never
+        // advanced) AND skips the summary cache below, so the very next
+        // refresh retries the same byte range instead of pinning a
+        // titleless summary under the current mtime.
+        var scanSucceeded = true
+        let scanState: CustomTitleScanState
+        do {
+            scanState = try PerfLog.time("Storage.customTitleScan") {
+                try TranscriptCustomTitleScanner.scan(
+                    url: candidate.url,
+                    resumingFrom: customTitleScanStates[candidate.url.path]
+                )
+            }
+            customTitleScanStates[candidate.url.path] = scanState
+        } catch {
+            scanSucceeded = false
+            scanState = customTitleScanStates[candidate.url.path] ?? CustomTitleScanState()
+            logger.error(
+                "Custom-title scan failed for \(candidate.url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)"
             )
         }
-        customTitleScanStates[candidate.url.path] = scanState
         guard let summary = try await Self.summarize(
             candidate: candidate,
             metadata: metadata,
@@ -241,12 +255,14 @@ actor ClaudeStorageService {
         ) else {
             return nil
         }
-        sessionSummaryCache[candidate.url.path] = CachedSessionSummary(
-            modifiedAt: candidate.modifiedAt,
-            sessionCacheModifiedAt: sessionCacheModifiedAt,
-            sessionsIndexModifiedAt: sessionsIndexModifiedAt,
-            summary: summary
-        )
+        if scanSucceeded {
+            sessionSummaryCache[candidate.url.path] = CachedSessionSummary(
+                modifiedAt: candidate.modifiedAt,
+                sessionCacheModifiedAt: sessionCacheModifiedAt,
+                sessionsIndexModifiedAt: sessionsIndexModifiedAt,
+                summary: summary
+            )
+        }
         return summary
     }
 
@@ -314,10 +330,12 @@ actor ClaudeStorageService {
     // (first-occurrence ordering rule), and it OUTRANKS anything this
     // window parses. See the scanner's header comment.
     //
-    // The parser's customTitle/aiTitle accumulators are last-wins,
-    // so feeding it head + tail (including the rare overlap on small
-    // files) just works; the most recent custom-title beats the
-    // ai-title which beats the first-prompt fallback.
+    // The parser's customTitle accumulator is last-wins; aiTitle is
+    // deliberately FIRST-wins (later ai-titles are often stale
+    // post-rename junk — don't trust ai-title recency). Feeding it
+    // head + tail (including the rare overlap on small files) just
+    // works; custom-title beats ai-title beats the first-prompt
+    // fallback.
     //
     // `nonisolated` because no actor state is read; `async throws`
     // because URL.lines is an AsyncLineSequence.

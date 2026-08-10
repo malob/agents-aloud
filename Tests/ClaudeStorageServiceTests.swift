@@ -663,6 +663,143 @@ struct ClaudeStorageServiceTests {
         #expect(afterRewrite.first?.summary == "Fresh auto title")
     }
 
+    // Old-format (≤2.1.219) rename cycle: the process re-affirms the
+    // CURRENT rename, so renaming A → B → back to A must show A. The
+    // ai-title record marks the file old-format, where last-wins (not
+    // first-occurrence) is the sound rule.
+    @Test
+    func sidebarTitleOldFormatRenameCycleShowsTheRevertedName() async throws {
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        var transcript = aiTitleLine(title: "Auto title")
+        transcript += generatedTranscript(messageCount: 2)
+        transcript += customTitleLine(title: "Alpha")
+        transcript += customTitleLine(title: "Beta")
+        transcript += generatedLine(index: 2)
+        transcript += customTitleLine(title: "Alpha")  // the revert, re-affirmed
+        transcript += customTitleLine(title: "Alpha")
+        try transcript.write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        let sessions = try await service.loadSessions()
+        #expect(sessions.first?.summary == "Alpha")
+    }
+
+    // Cross-version resume: an old-format session renamed while dormant
+    // (one custom-title record, ai-titles before it), then resumed on
+    // 2.1.222+ where the process re-affirms its stale pre-rename AUTO
+    // title as custom-title records. The ai-title strings mark that
+    // title as machine-generated, so the rename must survive.
+    @Test
+    func sidebarTitleCrossVersionResumeKeepsTheRenameOverStaleAutoReaffirms() async throws {
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        var transcript = aiTitleLine(title: "Check status of pending pull requests")
+        transcript += generatedTranscript(messageCount: 2)
+        transcript += aiTitleLine(title: "Check status of pending pull requests")
+        transcript += customTitleLine(title: "Gmail send/draft parity")  // dormant rename
+        transcript += generatedLine(index: 2)
+        transcript += customTitleLine(title: "Check status of pending pull requests")  // 2.1.222 resume
+        transcript += customTitleLine(title: "Check status of pending pull requests")
+        try transcript.write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        let sessions = try await service.loadSessions()
+        #expect(sessions.first?.summary == "Gmail send/draft parity")
+    }
+
+    @Test
+    func sidebarTitlePicksUpACustomTitleLineCompletedAcrossRefreshes() async throws {
+        // Claude writes long lines in several syscalls; a refresh can land
+        // mid-record. The half-written record must not corrupt anything,
+        // and the completed record must be picked up by the NEXT refresh
+        // (the scan checkpoint only advances past complete lines).
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        func append(_ text: String) throws {
+            let handle = try FileHandle(forWritingTo: transcriptURL)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(text.utf8))
+            try handle.close()
+        }
+
+        try generatedTranscript(messageCount: 4)
+            .write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        _ = try await service.loadSessions()
+
+        let fullLine = customTitleLine(title: "Landed in two writes")
+        let splitIndex = fullLine.index(fullLine.startIndex, offsetBy: 30)
+
+        try await Task.sleep(for: .milliseconds(50))  // ensure mtime advances
+        try append(String(fullLine[..<splitIndex]))
+        let midWrite = try await service.loadSessions()
+        #expect(midWrite.first?.summary.contains("User message") == true)
+
+        try await Task.sleep(for: .milliseconds(50))
+        try append(String(fullLine[splitIndex...]))
+        let completed = try await service.loadSessions()
+        #expect(completed.first?.summary == "Landed in two writes")
+    }
+
+    @Test
+    func sidebarTitleFindsARecordStraddlingTheScanChunkBoundary() async throws {
+        // The scanner reads in 4 MiB chunks with a small carry so a
+        // pattern split across the boundary still matches. Build a file
+        // where the `"custom-title"` bytes span exactly that boundary.
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        let chunkSize = 4 * 1024 * 1024
+        var transcript = generatedTranscript(messageCount: 2)
+        // Pad with a filler record so the NEXT line starts 7 bytes before
+        // the chunk boundary — putting the boundary in the middle of the
+        // `{"type":"custom-title"` prefix (pattern starts at line offset 8).
+        let targetLineStart = chunkSize - 7
+        let fillerPrefix = #"{"type":"filler","text":""#
+        let fillerSuffix = "\"}\n"
+        let padding = targetLineStart - transcript.utf8.count - fillerPrefix.utf8.count - fillerSuffix.utf8.count
+        transcript += fillerPrefix + String(repeating: "x", count: padding) + fillerSuffix
+        transcript += customTitleLine(title: "Across the boundary")
+        try transcript.write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        let sessions = try await service.loadSessions()
+        #expect(sessions.first?.summary == "Across the boundary")
+    }
+
     // CLI 2.1.222+ shape: no ai-title records at all — the AUTO title is
     // written as custom-title records re-affirmed every turn, identical
     // in shape to a real rename. The user's rename appears ONCE with

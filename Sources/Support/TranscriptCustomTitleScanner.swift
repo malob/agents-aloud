@@ -1,28 +1,56 @@
 import Foundation
 
-// Per-transcript progress of the deep custom-title scan. Owned by
+// Per-transcript progress of the deep title scan. Owned by
 // ClaudeStorageService (one entry per transcript path), threaded back
 // into the next scan so each summarize pass only reads bytes appended
 // since the last one.
 struct CustomTitleScanState: Sendable, Equatable {
     // Absolute offset just past the last complete line scanned. Always
     // newline-snapped: a partial line mid-append is left unconsumed and
-    // rescanned on the next pass, so a custom-title record written in
-    // several syscalls is picked up exactly when it becomes decodable.
+    // rescanned on the next pass, so a title record written in several
+    // syscalls is picked up exactly when it becomes decodable.
     var scannedThrough: UInt64 = 0
     // Last <=128 bytes ending at `scannedThrough`. A mismatch on resume
     // means the already-scanned prefix was rewritten (rewind / edit /
-    // session fork) and the scan restarts from zero — same guard as the
-    // transcript cache's tail signature.
+    // session fork) and the scan restarts from zero — same guard, and
+    // same accepted gap, as the transcript cache's tail signature: a
+    // rewrite that preserves both the total size ordering and those
+    // exact boundary bytes goes undetected until relaunch.
     var prefixSignature: Data = Data()
-    // The distinct title whose FIRST occurrence is latest in the file
-    // — NOT the last record's title. See the ordering rule in the
-    // scanner's header comment.
-    var latestCustomTitle: String?
-    // Distinct title strings already observed, in support of the
-    // first-occurrence rule across incremental scans. Bounded by the
-    // number of times the session was renamed (plus one auto title).
-    var seenTitles: Set<String> = []
+    // Distinct custom-title strings observed, in file order of first
+    // appearance. Bounded by the number of renames plus one auto title.
+    var seenCustomTitles: Set<String> = []
+    // Strings that ai-title records have carried — i.e. titles KNOWN to
+    // be machine-generated. Used to discount them when they reappear as
+    // custom-title records after a cross-version resume.
+    var knownAutoTitles: Set<String> = []
+    // Whether any validated ai-title record exists in the file. This is
+    // the format discriminator: pre-2.1.222 CLIs always emit ai-title
+    // records; 2.1.222+ never does.
+    var sawAiTitleRecord: Bool = false
+    // The two candidate winners, maintained under both rules; which one
+    // `latestCustomTitle` returns depends on the detected format.
+    var firstOccurrenceWinner: String?
+    var lastUnpoisonedCustomTitle: String?
+
+    // The resolved user-intended title (nil = no custom title found).
+    //
+    // Old/mixed format (ai-title records present): the last custom-title
+    // whose string no ai-title record has carried. Pre-2.1.222 processes
+    // re-affirm the CURRENT rename, so plain last-wins is correct there
+    // — including rename cycles (A → B → back to A) — and discounting
+    // known-auto strings additionally survives the cross-version resume
+    // where a 2.1.222 process re-affirms the stale pre-rename auto
+    // title as custom-title records.
+    //
+    // New format (no ai-title records anywhere): the distinct title
+    // whose FIRST occurrence is latest. Auto re-affirms start at
+    // session birth, so a later-introduced rename always outranks them;
+    // recency is unsound because stale auto re-affirms keep landing
+    // after the rename.
+    var latestCustomTitle: String? {
+        sawAiTitleRecord ? lastUnpoisonedCustomTitle : firstOccurrenceWinner
+    }
 }
 
 // Finds the user-intended `custom-title` ANYWHERE in a transcript
@@ -32,8 +60,8 @@ struct CustomTitleScanState: Sendable, Equatable {
 // lands as ONE record while the session process keeps appending its
 // own stale title records around it — so the rename drifts arbitrarily
 // deep past the 32 KB tail while stale titles keep landing in it, and
-// any window- or recency-based read shows the auto title over the
-// user's explicit rename. Two observed shapes of that failure:
+// any window-based read shows the auto title over the user's explicit
+// rename. Two observed shapes of that failure:
 //   - CLI ≤2.1.219: a dormant-session desktop rename writes one
 //     custom-title record; the resumed process re-affirms stale
 //     `ai-title` records after it.
@@ -45,42 +73,38 @@ struct CustomTitleScanState: Sendable, Equatable {
 //     appears once and the stale auto re-affirms continue after it,
 //     so "last custom-title wins" resolves to the WRONG title.
 //
-// Ordering rule: the winner is the distinct title whose FIRST
-// occurrence is latest in the file. The auto title's re-affirmations
-// begin at the session's start, so its first occurrence predates any
-// rename; a rename introduces a string not seen before. Renaming
-// again introduces a newer-first-occurrence string and wins. For
-// pre-2.1.222 transcripts (where every custom-title record was a
-// rename, re-affirmed) this collapses to exactly the old last-wins
-// behavior: re-affirmations never move a title's first occurrence,
-// and a newer rename's first occurrence is later than the old one's.
-// Known accepted miss: deliberately renaming BACK to the exact auto
-// title string loses to the intermediate rename.
+// Both `custom-title` and `ai-title` records are scanned; resolution is
+// format-conditional (see CustomTitleScanState.latestCustomTitle).
+// Known accepted misses, both requiring the JSONL's discarded
+// titleSource to resolve: on a NEW-format file, renaming back to any
+// previously-introduced string (the re-introduction is byte-identical
+// to a stale auto re-affirm), and a rename that exactly equals a
+// string some ai-title record carried (discounted as auto; the window
+// fallback usually still shows the right string, since the re-affirmed
+// tail carries it).
 //
-// The scan is a raw byte search for `"custom-title"`, not a per-line
-// JSON decode — full-file JSON parsing is exactly what the summarize
-// window exists to avoid (see the cold-start allocator-contention note
-// in ClaudeStorageService). The quoted pattern cannot collide with
-// message CONTENT: any occurrence inside a JSON string value has its
-// quotes escaped (`\"custom-title\"`) and so differs as bytes. Each hit
-// is still validated by decoding just its containing line, so a decode
-// failure or a non-custom-title record is skipped, never trusted.
+// The scan is a raw byte search for the quoted type names, not a
+// per-line JSON decode — full-file JSON parsing is exactly what the
+// summarize window exists to avoid (see the cold-start
+// allocator-contention note in ClaudeStorageService). The quoted
+// patterns cannot collide with message CONTENT: any occurrence inside
+// a JSON string value has its quotes escaped (`\"custom-title\"`) and
+// so differs as bytes. Each hit is still validated by decoding just
+// its containing line, so junk never becomes a title. I/O errors
+// anywhere in a pass throw — the caller keeps the previous state and
+// retries the same region next refresh; only decode failures are
+// skipped silently.
 enum TranscriptCustomTitleScanner {
-    private static let pattern = Data("\"custom-title\"".utf8)
+    private static let customTitlePattern = Data("\"custom-title\"".utf8)
+    private static let aiTitlePattern = Data("\"ai-title\"".utf8)
     private static let chunkSize = 4 * 1024 * 1024
     private static let signatureLength = 128
     // Boundary searches when extracting a hit's containing line give up
-    // past this distance — a real custom-title record is ~150 bytes.
+    // past this distance — a real title record is ~150 bytes.
     private static let lineBoundarySearchLimit = 1 << 20
     private static let newline: UInt8 = 0x0A
 
-    // Never throws: on any I/O error the previous state is returned
-    // unchanged, so the next refresh simply retries the same region.
-    static func scan(url: URL, resumingFrom previous: CustomTitleScanState?) -> CustomTitleScanState {
-        (try? scanOrThrow(url: url, resumingFrom: previous)) ?? previous ?? CustomTitleScanState()
-    }
-
-    private static func scanOrThrow(
+    static func scan(
         url: URL,
         resumingFrom previous: CustomTitleScanState?
     ) throws -> CustomTitleScanState {
@@ -96,13 +120,14 @@ enum TranscriptCustomTitleScanner {
             return state
         }
 
-        var occurrenceOffsets: [UInt64] = []
+        var hitOffsets: [UInt64] = []
         var lastNewlineOffset: UInt64?
-        // Trailing pattern-length-minus-one bytes of the previous chunk,
-        // re-searched with the next one so a pattern straddling a chunk
-        // boundary is still found. No double-count is possible: the
-        // carry is shorter than the pattern, so no full match fits
-        // inside it.
+        // Trailing longest-pattern-minus-one bytes of the previous
+        // chunk, re-searched with the next one so a pattern straddling
+        // a chunk boundary is still found. No double-count is possible:
+        // the carry is shorter than either pattern, so no full match
+        // fits inside it.
+        let carryLength = customTitlePattern.count - 1
         var carry = Data()
         var position = state.scannedThrough
         try handle.seek(toOffset: position)
@@ -113,10 +138,12 @@ enum TranscriptCustomTitleScanner {
             }
             let combined = carry + chunk
             let combinedStart = position - UInt64(carry.count)
-            var searchStart = combined.startIndex
-            while let match = combined.range(of: pattern, in: searchStart..<combined.endIndex) {
-                occurrenceOffsets.append(combinedStart + UInt64(match.lowerBound - combined.startIndex))
-                searchStart = combined.index(after: match.lowerBound)
+            for pattern in [customTitlePattern, aiTitlePattern] {
+                var searchStart = combined.startIndex
+                while let match = combined.range(of: pattern, in: searchStart..<combined.endIndex) {
+                    hitOffsets.append(combinedStart + UInt64(match.lowerBound - combined.startIndex))
+                    searchStart = combined.index(after: match.lowerBound)
+                }
             }
             // Newlines are tracked in `chunk` only — ones in the carry
             // were counted on the previous iteration.
@@ -124,28 +151,40 @@ enum TranscriptCustomTitleScanner {
                 lastNewlineOffset = position + UInt64(newlineIndex)
             }
             position += UInt64(chunk.count)
-            carry = Data(combined.suffix(pattern.count - 1))
+            carry = Data(combined.suffix(carryLength))
         }
 
-        // Validate in file order and apply the first-occurrence rule:
-        // only a title string not seen before becomes the new winner.
-        // Re-validating an occurrence in the unconsumed partial-line
-        // region on a later pass is harmless — its title is already in
-        // seenTitles. Cold-scan cost on a heavily re-affirmed
-        // transcript is hundreds of small pread+decode calls, all
-        // page-cached; measured well under the summarize read itself.
-        for offset in occurrenceOffsets {
-            guard let title = validatedTitle(at: offset, in: handle, fileSize: fileSize) else {
+        // Validate in file order (the two patterns' hits interleave, so
+        // sort) and fold each record into the state. Re-validating an
+        // occurrence in the unconsumed partial-line region on a later
+        // pass is harmless — set inserts are idempotent and the
+        // "last" trackers just re-land on the same value. Cold-scan
+        // cost on a heavily re-affirmed transcript is hundreds of
+        // small pread+decode calls, all page-cached; measured well
+        // under the summarize read itself.
+        for offset in hitOffsets.sorted() {
+            guard let record = try validatedRecord(at: offset, in: handle, fileSize: fileSize) else {
                 continue
             }
-            if state.seenTitles.insert(title).inserted {
-                state.latestCustomTitle = title
+            switch record {
+            case let .aiTitle(title):
+                state.sawAiTitleRecord = true
+                if let title {
+                    state.knownAutoTitles.insert(title)
+                }
+            case let .customTitle(title):
+                if state.seenCustomTitles.insert(title).inserted {
+                    state.firstOccurrenceWinner = title
+                }
+                if !state.knownAutoTitles.contains(title) {
+                    state.lastUnpoisonedCustomTitle = title
+                }
             }
         }
 
         if let lastNewlineOffset {
             state.scannedThrough = lastNewlineOffset + 1
-            state.prefixSignature = signature(endingAt: state.scannedThrough, in: handle)
+            state.prefixSignature = try signature(endingAt: state.scannedThrough, in: handle)
         }
         return state
     }
@@ -165,23 +204,44 @@ enum TranscriptCustomTitleScanner {
         return bytes == state.prefixSignature
     }
 
-    private struct CustomTitleRecord: Decodable {
+    private struct TitleRecord: Decodable {
         let type: String?
         let customTitle: String?
+        let aiTitle: String?
     }
 
-    private static func validatedTitle(
+    private enum ValidatedRecord {
+        case customTitle(String)     // always non-empty
+        case aiTitle(String?)        // record confirmed; title may be empty
+    }
+
+    // nil = the bytes at this offset are not a real title record (junk
+    // hit, partial line, or oversized line) — skip silently. I/O errors
+    // propagate so the pass fails as a whole and the checkpoint never
+    // advances past an unread record.
+    private static func validatedRecord(
         at occurrence: UInt64,
         in handle: FileHandle,
         fileSize: UInt64
-    ) -> String? {
-        guard let line = try? lineContaining(offset: occurrence, in: handle, fileSize: fileSize),
-              let record = try? JSONDecoder().decode(CustomTitleRecord.self, from: line),
-              record.type == "custom-title" else {
+    ) throws -> ValidatedRecord? {
+        guard let line = try lineContaining(offset: occurrence, in: handle, fileSize: fileSize),
+              let record = try? JSONDecoder().decode(TitleRecord.self, from: line) else {
             return nil
         }
-        let title = record.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return title.isEmpty ? nil : title
+        switch record.type {
+        case "custom-title":
+            guard let title = normalized(record.customTitle) else { return nil }
+            return .customTitle(title)
+        case "ai-title":
+            return .aiTitle(normalized(record.aiTitle))
+        default:
+            return nil
+        }
+    }
+
+    private static func normalized(_ value: String?) -> String? {
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func lineContaining(
@@ -236,9 +296,9 @@ enum TranscriptCustomTitleScanner {
         return try read(handle, from: lineStart, count: Int(lineEnd - lineStart))
     }
 
-    private static func signature(endingAt end: UInt64, in handle: FileHandle) -> Data {
+    private static func signature(endingAt end: UInt64, in handle: FileHandle) throws -> Data {
         let start = end >= UInt64(signatureLength) ? end - UInt64(signatureLength) : 0
-        return (try? read(handle, from: start, count: Int(end - start))) ?? Data()
+        return try read(handle, from: start, count: Int(end - start))
     }
 
     private static func read(_ handle: FileHandle, from offset: UInt64, count: Int) throws -> Data {

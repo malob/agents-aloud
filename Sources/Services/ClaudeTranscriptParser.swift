@@ -117,6 +117,9 @@ enum ClaudeTranscriptParser {
                 customTitle = decodedTitle
             }
 
+            // FIRST-wins on purpose, unlike customTitle: later ai-titles
+            // in the window are often stale post-rename re-affirmations,
+            // so recency means nothing here.
             if aiTitle == nil,
                entry.type == "ai-title",
                let decodedTitle = normalized(entry.aiTitle) {
