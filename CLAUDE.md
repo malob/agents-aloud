@@ -327,13 +327,28 @@ Sources/
   whole file once per session per launch (~30 ms for 4 MB, measured),
   then only appended bytes per refresh, with a 128-byte prefix
   signature (same idea as the transcript cache's tail signature) that
-  resets the scan when rewind / fork rewrites the prefix. Title chain:
-  window-parsed custom-title → deep-scanned custom-title → ai-title →
-  metadata → first prompt; the window-parsed one wins because the
-  window covers EOF, so its record is at least as new as anything the
-  scan saw. Don't "simplify" the ai-title accumulator to last-wins
-  parity with custom-title, and don't trust ai-title recency at all —
-  Claude keeps emitting stale ai-titles after a rename.
+  resets the scan when rewind / fork rewrites the prefix.
+  **CLI 2.1.222 made recency-based resolution unsound entirely**:
+  `ai-title` records are gone, and the AUTO-generated title is now
+  written as `custom-title` records re-affirmed every turn,
+  byte-identical in shape to a real rename (verified 2026-08-10: a
+  rename appears once mid-file with stale auto re-affirms before and
+  after it, so "last record wins" showed the rename briefly and then
+  regressed on the next turn). The scanner therefore resolves by
+  FIRST occurrence: the winner is the distinct title whose first
+  occurrence is latest in the file — auto re-affirms start at session
+  birth so they never displace a later-introduced rename, and on
+  pre-2.1.222 transcripts the rule collapses to the old last-wins
+  behavior exactly. Title chain: deep-scanned custom-title →
+  window-parsed custom-title (fallback only; the head+tail window is
+  non-contiguous, no ordering rule is sound there) → ai-title →
+  metadata → first prompt. Don't trust ai-title OR custom-title
+  recency. If per-record intent is ever needed authoritatively, the
+  desktop app's private store has it — `~/Library/Application
+  Support/Claude/claude-code-sessions/*/*/local_*.json` carries
+  `cliSessionId`, `title`, and `titleSource: user|auto` — but it's
+  undocumented, desktop-only, and split across account-scoped
+  directories, so the app deliberately doesn't read it yet.
   See: [TranscriptCustomTitleScanner.swift](Sources/Support/TranscriptCustomTitleScanner.swift),
   [ClaudeStorageService.swift](Sources/Services/ClaudeStorageService.swift)
 

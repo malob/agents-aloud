@@ -663,6 +663,79 @@ struct ClaudeStorageServiceTests {
         #expect(afterRewrite.first?.summary == "Fresh auto title")
     }
 
+    // CLI 2.1.222+ shape: no ai-title records at all — the AUTO title is
+    // written as custom-title records re-affirmed every turn, identical
+    // in shape to a real rename. The user's rename appears ONCE with
+    // auto re-affirms before AND after it. Last-wins would regress to
+    // the auto title the moment the next turn lands (the shipped bug:
+    // the rename showed briefly, then reverted); the first-occurrence
+    // rule keeps the rename.
+    @Test
+    func sidebarTitleKeepsARenameDespiteAutoTitleReaffirmsAfterIt() async throws {
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        var transcript = customTitleLine(title: "Yo yo yo")
+        transcript += generatedTranscript(messageCount: 4)
+        transcript += customTitleLine(title: "Yo yo yo")
+        transcript += customTitleLine(title: "Memory consolidation")  // the rename
+        transcript += generatedLine(index: 4)
+        transcript += customTitleLine(title: "Yo yo yo")  // stale auto re-affirm, last in file
+        try transcript.write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        let sessions = try await service.loadSessions()
+        #expect(sessions.first?.summary == "Memory consolidation")
+    }
+
+    @Test
+    func sidebarTitleSurvivesAutoReaffirmsAppendedAfterTheInitialLoad() async throws {
+        // The regression as the user actually hits it, across refreshes:
+        // auto title shows first, the rename lands and shows correctly,
+        // then the next turn's stale auto re-affirm must NOT flip it
+        // back. Exercises seenTitles carrying across incremental scans.
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        func append(_ text: String) throws {
+            let handle = try FileHandle(forWritingTo: transcriptURL)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(text.utf8))
+            try handle.close()
+        }
+
+        try (customTitleLine(title: "Auto title") + generatedTranscript(messageCount: 4))
+            .write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        let beforeRename = try await service.loadSessions()
+        #expect(beforeRename.first?.summary == "Auto title")
+
+        try await Task.sleep(for: .milliseconds(50))  // ensure mtime advances
+        try append(customTitleLine(title: "Renamed by user"))
+        let atRename = try await service.loadSessions()
+        #expect(atRename.first?.summary == "Renamed by user")
+
+        try await Task.sleep(for: .milliseconds(50))
+        try append(generatedLine(index: 4) + customTitleLine(title: "Auto title"))
+        let afterReaffirm = try await service.loadSessions()
+        #expect(afterReaffirm.first?.summary == "Renamed by user")
+    }
+
     // ~30 real turns, the rename, then enough further turns (~60 KB)
     // that the custom-title sits beyond both the 20-line head and the
     // 32 KB tail of the summarize window, with a stale ai-title in the

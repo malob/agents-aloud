@@ -146,15 +146,19 @@ enum ClaudeTranscriptParser {
             forFilePath: fileURL.path,
             sessionID: sessionID
         )
-        // Window-parsed custom-title first: the scanned text covers EOF,
-        // so a record found here is at least as new as the deep-scanned
-        // one. The deep scan (whole-file, see TranscriptCustomTitleScanner)
-        // ranks second and still beats ai-title — a rename buried past the
-        // summarize window is user intent; the ai-titles Claude keeps
-        // appending after it are stale.
+        // The deep scan (whole-file, see TranscriptCustomTitleScanner)
+        // outranks the window-parsed custom-title: since CLI 2.1.222
+        // the AUTO title is written as custom-title records re-affirmed
+        // every turn, so the last record in the tail window is usually
+        // the stale auto title, not the user's rename — only the
+        // scanner's whole-file first-occurrence ordering resolves user
+        // intent. (This window's text is head + tail, not contiguous,
+        // so no ordering rule is sound here.) The window accumulator
+        // survives as the fallback for callers with no scan result,
+        // and either custom-title form still beats ai-title.
         let resolvedSummary =
-            normalized(customTitle)
-            ?? normalized(deepScannedCustomTitle)
+            normalized(deepScannedCustomTitle)
+            ?? normalized(customTitle)
             ?? normalized(aiTitle)
             ?? normalized(sessionMetadata?.summary)
             ?? summarizedPrompt(firstPrompt, fallback: sessionID)

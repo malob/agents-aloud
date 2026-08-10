@@ -305,15 +305,14 @@ actor ClaudeStorageService {
     //     is running, Claude re-affirms the custom title roughly once
     //     per assistant turn, so the newest record rides near EOF.
     //
-    // The tail assumption is NOT sufficient on its own: a dormant
-    // session renamed from the desktop app gets exactly one
-    // custom-title record that Claude never re-affirms, and it drifts
-    // past the tail window as the session grows. The caller closes
-    // that hole by passing `deepScannedCustomTitle` from
-    // TranscriptCustomTitleScanner's whole-file incremental scan;
-    // a custom-title parsed from the window still wins over it (the
-    // window covers EOF, so its record is at least as new as anything
-    // the scan saw).
+    // The tail is NOT sufficient for custom titles: renames land as a
+    // single record while stale titles keep appending around them —
+    // and since CLI 2.1.222 the auto title itself is a re-affirmed
+    // custom-title record, indistinguishable in shape from a rename.
+    // The caller therefore passes `deepScannedCustomTitle` from
+    // TranscriptCustomTitleScanner's whole-file incremental scan
+    // (first-occurrence ordering rule), and it OUTRANKS anything this
+    // window parses. See the scanner's header comment.
     //
     // The parser's customTitle/aiTitle accumulators are last-wins,
     // so feeding it head + tail (including the rare overlap on small

@@ -15,23 +15,47 @@ struct CustomTitleScanState: Sendable, Equatable {
     // session fork) and the scan restarts from zero — same guard as the
     // transcript cache's tail signature.
     var prefixSignature: Data = Data()
-    // Newest validated custom title seen anywhere in the file so far.
+    // The distinct title whose FIRST occurrence is latest in the file
+    // — NOT the last record's title. See the ordering rule in the
+    // scanner's header comment.
     var latestCustomTitle: String?
+    // Distinct title strings already observed, in support of the
+    // first-occurrence rule across incremental scans. Bounded by the
+    // number of times the session was renamed (plus one auto title).
+    var seenTitles: Set<String> = []
 }
 
-// Finds the newest `custom-title` record ANYWHERE in a transcript
+// Finds the user-intended `custom-title` ANYWHERE in a transcript
 // JSONL without JSON-parsing the whole file.
 //
-// Why the sidebar's head+tail summarize window isn't enough: while a
-// session is running, Claude Code re-affirms the custom title roughly
-// once per assistant turn, so the newest record rides near EOF and the
-// 32 KB tail catches it. But renaming a DORMANT session (desktop-app
-// sidebar rename) writes exactly ONE record, and the session process —
-// once resumed — does not re-affirm it; it keeps appending stale
-// `ai-title` records instead (observed CLI 2.1.219, 2026-08). That lone
-// record then drifts arbitrarily deep past the tail window while stale
-// ai-titles keep landing in it, and the sidebar shows the auto title
-// over the user's explicit rename.
+// Why the sidebar's head+tail summarize window isn't enough: a rename
+// lands as ONE record while the session process keeps appending its
+// own stale title records around it — so the rename drifts arbitrarily
+// deep past the 32 KB tail while stale titles keep landing in it, and
+// any window- or recency-based read shows the auto title over the
+// user's explicit rename. Two observed shapes of that failure:
+//   - CLI ≤2.1.219: a dormant-session desktop rename writes one
+//     custom-title record; the resumed process re-affirms stale
+//     `ai-title` records after it.
+//   - CLI 2.1.222+: `ai-title` records are gone entirely — the
+//     AUTO-generated title is itself written as a `custom-title`
+//     record, re-affirmed roughly every turn, byte-identical in shape
+//     to a real rename (the desktop app's own store tracks
+//     `titleSource: user|auto`, but the JSONL discards it). A rename
+//     appears once and the stale auto re-affirms continue after it,
+//     so "last custom-title wins" resolves to the WRONG title.
+//
+// Ordering rule: the winner is the distinct title whose FIRST
+// occurrence is latest in the file. The auto title's re-affirmations
+// begin at the session's start, so its first occurrence predates any
+// rename; a rename introduces a string not seen before. Renaming
+// again introduces a newer-first-occurrence string and wins. For
+// pre-2.1.222 transcripts (where every custom-title record was a
+// rename, re-affirmed) this collapses to exactly the old last-wins
+// behavior: re-affirmations never move a title's first occurrence,
+// and a newer rename's first occurrence is later than the old one's.
+// Known accepted miss: deliberately renaming BACK to the exact auto
+// title string loses to the intermediate rename.
 //
 // The scan is a raw byte search for `"custom-title"`, not a per-line
 // JSON decode — full-file JSON parsing is exactly what the summarize
@@ -103,13 +127,19 @@ enum TranscriptCustomTitleScanner {
             carry = Data(combined.suffix(pattern.count - 1))
         }
 
-        // Validate newest-first and stop at the first real record — on a
-        // heavily re-affirmed transcript (hundreds of hits) only one
-        // line ever gets decoded.
-        for offset in occurrenceOffsets.reversed() {
-            if let title = validatedTitle(at: offset, in: handle, fileSize: fileSize) {
+        // Validate in file order and apply the first-occurrence rule:
+        // only a title string not seen before becomes the new winner.
+        // Re-validating an occurrence in the unconsumed partial-line
+        // region on a later pass is harmless — its title is already in
+        // seenTitles. Cold-scan cost on a heavily re-affirmed
+        // transcript is hundreds of small pread+decode calls, all
+        // page-cached; measured well under the summarize read itself.
+        for offset in occurrenceOffsets {
+            guard let title = validatedTitle(at: offset, in: handle, fileSize: fileSize) else {
+                continue
+            }
+            if state.seenTitles.insert(title).inserted {
                 state.latestCustomTitle = title
-                break
             }
         }
 
