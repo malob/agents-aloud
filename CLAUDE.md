@@ -158,6 +158,28 @@ Sources/
     directory vnode event) and ride the 5s poll instead.
   See: [ClaudeSessionRegistry.swift](Sources/Services/ClaudeSessionRegistry.swift)
 
+- **Live Speak "new message" = unknown ID AND newer than the
+  session's timestamp frontier — set membership alone is unsound.**
+  The known-assistant set holds only the previous rolling WINDOW
+  (50-message cap), and the window can slide BACKWARD: a rewind
+  rewrites the prefix (Fable safeguard-stop, double-escape edit),
+  escape during the thinking phase appends an interruption marker
+  whose parse rule drops the aborted prompt (shrinking the visible
+  list by one), and the intermediates filter toggle widens the
+  window. In each case old messages scroll into the window looking
+  "new" by membership and got replayed aloud — confirmed live
+  2026-08-12 by simulating the window diff against the real
+  transcript: one escape-during-thinking replayed one hours-old
+  message. `assistantTimestampFrontierBySession` (newest assistant
+  timestamp ever observed; advances on every commit including silent
+  seeds, never retreats) gates arrivals with strict `>`. Same-instant
+  messages within one commit batch all pass (the frontier advances
+  after filtering); a later-commit message with the exact frontier
+  timestamp is dropped — accepted, real arrivals are seconds apart.
+  See: [AppModel.swift](Sources/Stores/AppModel.swift)
+  (`refreshTranscript`),
+  `liveSpeakDoesNotReplayMessagesThatScrollBackIntoTheWindow`.
+
 - **Auto Live Speak for new sessions (Settings → Live Speak, default
   off) + undo toast.** Newcomer = a session with no
   `lastSeenModifiedAtBySession` entry, captured BEFORE the seen-state

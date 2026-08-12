@@ -500,6 +500,17 @@ final class AppModel {
     // state via Observation tracking.
     @ObservationIgnored private var nowPlayingCoordinator: NowPlayingCoordinator?
     @ObservationIgnored private var knownAssistantMessageIDsBySession: [SessionSummary.ID: Set<TranscriptMessage.ID>] = [:]
+    // Newest assistant timestamp ever observed per session — Live
+    // Speak's temporal frontier. The known-IDs set above only holds
+    // the previous WINDOW's messages, and the rolling window can slide
+    // BACKWARD (rewind rewrites, escape's aborted-prompt removal, the
+    // intermediates filter toggle) — older messages then scroll into
+    // the window looking "new" by set membership and got replayed
+    // aloud (observed live 2026-08-12: escaping during the thinking
+    // phase dropped the aborted prompt, slid the 50-message window
+    // back by one, and spoke a message from hours earlier). Arrivals
+    // must beat BOTH tests: unknown ID and newer than this frontier.
+    @ObservationIgnored private var assistantTimestampFrontierBySession: [SessionSummary.ID: Date] = [:]
     // Per-session "what mtime had this session when the user last had
     // it on screen" — drives the sidebar's unseen-activity badge.
     // In-memory only: at launch everything baselines as seen, matching
@@ -903,11 +914,16 @@ final class AppModel {
             let isColdLoading = transcriptState.isLoading(for: selectedSessionID)
                 && transcriptMessages.isEmpty
             if !isColdLoading {
+                let assistantMessages = transcriptMessages.filter(\.isAssistant)
                 knownAssistantMessageIDsBySession[selectedSessionID] = Set(
-                    transcriptMessages
-                        .filter(\.isAssistant)
-                        .map(\.id)
+                    assistantMessages.map(\.id)
                 )
+                // Seed the temporal frontier too; absent (empty session)
+                // it stays unset and the first reply is newer than
+                // .distantPast, so it still speaks.
+                if let newest = assistantMessages.map(\.timestamp).max() {
+                    assistantTimestampFrontierBySession[selectedSessionID] = newest
+                }
             }
             liveReadSessionIDs.insert(selectedSessionID)
         } else {
@@ -1100,6 +1116,7 @@ final class AppModel {
         let currentSessionIDs = Set(loadedSessions.map(\.id))
         transcriptMessagesBySession = transcriptMessagesBySession.filter { currentSessionIDs.contains($0.key) }
         knownAssistantMessageIDsBySession = knownAssistantMessageIDsBySession.filter { currentSessionIDs.contains($0.key) }
+        assistantTimestampFrontierBySession = assistantTimestampFrontierBySession.filter { currentSessionIDs.contains($0.key) }
         lastSeenModifiedAtBySession = lastSeenModifiedAtBySession.filter { currentSessionIDs.contains($0.key) }
 
         // Drop any Live Speak sessions that disappeared from the
@@ -1264,8 +1281,22 @@ final class AppModel {
             // we found — otherwise the unconditional known-set update
             // below would mark them seen forever and the first auto-
             // spoken message would be silently dropped.
+            //
+            // Two tests, both required. Set membership alone is not
+            // "new": the rolling window can slide BACKWARD (rewind
+            // rewrites the prefix; escape drops the aborted prompt;
+            // the intermediates filter toggle widens the window), and
+            // messages scrolling in from the past would replay. The
+            // frontier is strictly `>`: a same-instant message in the
+            // same commit batch passes (the frontier only advances
+            // below, after filtering), and one arriving a LATER commit
+            // with the exact frontier timestamp is dropped — accepted;
+            // real arrivals are seconds apart.
+            let frontier = assistantTimestampFrontierBySession[sessionID] ?? .distantPast
             if liveReadSessionIDs.contains(sessionID), let previousIDs {
-                let newAssistantMessages = assistantMessages.filter { !previousIDs.contains($0.id) }
+                let newAssistantMessages = assistantMessages.filter {
+                    !previousIDs.contains($0.id) && $0.timestamp > frontier
+                }
                 for message in newAssistantMessages {
                     guard liveReadSessionIDs.contains(sessionID) else { break }
                     speechController.insertAuto(
@@ -1277,6 +1308,13 @@ final class AppModel {
             }
 
             knownAssistantMessageIDsBySession[sessionID] = latestAssistantIDs
+            // Advance the frontier past everything just observed —
+            // including messages that were only seeded, never spoken —
+            // and never move it backward (a backfilled window's max can
+            // be older than what we've already seen).
+            if let newestObserved = assistantMessages.map(\.timestamp).max(), newestObserved > frontier {
+                assistantTimestampFrontierBySession[sessionID] = newestObserved
+            }
         } catch is CancellationError {
             return
         } catch {

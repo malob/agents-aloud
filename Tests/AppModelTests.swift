@@ -950,6 +950,99 @@ struct AppModelTests {
 
     @Test
     @MainActor
+    func liveSpeakDoesNotReplayMessagesThatScrollBackIntoTheWindow() async throws {
+        // The real incident (2026-08-12): with Live Speak on, the user
+        // escaped a response during the thinking phase — before any
+        // assistant record landed. Claude Code appended its interruption
+        // marker, whose parse-time effect removes the aborted prompt.
+        // The visible list shrank by one, the rolling 50-message window
+        // slid one message BACKWARD, and the assistant message that
+        // scrolled in at the top wasn't in the previous window's
+        // known-set — so the app spoke an hours-old message. Set
+        // membership alone can't distinguish "arrived" from "scrolled
+        // in from the past"; the timestamp frontier must gate it.
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-AppModelTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+
+        // 60 assistant messages — more than the 50-message window, so
+        // the window has history to slide back into.
+        func assistantLine(index: Int, timestamp: String) -> String {
+            "{\"type\":\"assistant\",\"uuid\":\"msg-\(index)\",\"timestamp\":\"\(timestamp)\",\"sessionId\":\"session-1\",\"cwd\":\"/tmp/demo-project\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Reply \(index).\"}]}}\n"
+        }
+        var transcript = ""
+        for index in 0..<60 {
+            let timestamp = String(format: "2026-04-17T17:00:%02dZ", index) // :00 … :59
+            transcript += assistantLine(index: index, timestamp: timestamp)
+        }
+        try transcript.write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
+        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let watcher = FakeTranscriptFileWatcher()
+        let fakeDriver = FakeSpeechBackendDriver(
+            availableVoices: [SpeechVoiceOption(id: "system.voice", name: "System", language: "en-US")]
+        )
+        let controller = SpeechController(systemVoiceDriver: fakeDriver)
+        let model = AppModel(
+            storageService: ClaudeStorageService(projectsRoot: projectsRoot),
+            codexStorageService: sandboxedCodexStorageService(),
+            speechController: controller,
+            userDefaults: userDefaults,
+            selectedTranscriptWatcher: watcher,
+            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
+        )
+        defer {
+            removeDefaultsSuite(defaultsSuiteName)
+            try? fileManager.removeItem(at: temporaryRoot)
+        }
+
+        await model.start()
+        let firstSession = try #require(model.sessions.first)
+        model.selectedSessionID = firstSession.id
+        try await waitUntil { model.transcriptState.messages(for: firstSession.id).count == 50 }
+        model.setLiveReadEnabled(true)
+
+        func append(_ text: String) throws {
+            let handle = try FileHandle(forWritingTo: transcriptURL)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(text.utf8))
+            try handle.close()
+        }
+
+        // The prompt lands and commits — the window slides FORWARD over
+        // msg-10, replacing the known-set with a window that no longer
+        // contains it.
+        try append("{\"type\":\"user\",\"uuid\":\"user-60\",\"timestamp\":\"2026-04-17T17:01:00Z\",\"sessionId\":\"session-1\",\"message\":{\"role\":\"user\",\"content\":\"Yeah, go ahead.\"}}\n")
+        watcher.emitChange()
+        try await waitUntil { model.transcriptState.messages(for: firstSession.id).last?.id == "user-60" }
+
+        // Escape: the marker record lands (text-block form, as CLI
+        // 2.1.222 writes it). Its parse-time rule drops the prompt, and
+        // the window slides BACK — msg-10 scrolls in.
+        try append("{\"type\":\"user\",\"uuid\":\"user-61\",\"timestamp\":\"2026-04-17T17:01:04Z\",\"sessionId\":\"session-1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}\n")
+        watcher.emitChange()
+        try await waitUntil { model.transcriptState.messages(for: firstSession.id).last?.id == "msg-59" }
+
+        // msg-10 re-entered the window but predates the frontier — it
+        // must NOT be spoken.
+        #expect(model.transcriptState.messages(for: firstSession.id).first?.id == "msg-10")
+        #expect(controller.currentMessageID == nil)
+        #expect(controller.queue.isEmpty)
+
+        // A genuinely new assistant reply after the escape still speaks.
+        try append(assistantLine(index: 62, timestamp: "2026-04-17T17:02:00Z"))
+        watcher.emitChange()
+        try await waitUntil { controller.currentMessageID == "msg-62" }
+    }
+
+    @Test
+    @MainActor
     func liveSpeakOnEmptySessionSpeaksFirstNewAssistantMessage() async throws {
         // Session starts with only a user prompt; the assistant hasn't
         // responded yet. User enables Live Speak, then a new assistant
