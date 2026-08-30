@@ -190,6 +190,7 @@ private struct TestAppModelFixture {
 @MainActor
 private func makeTestAppModel(
     transcripts: [String: String] = [:],
+    configureUserDefaults: (UserDefaults) -> Void = { _ in },
     speechTextProcessor: any SpeechTextProcessor = PassthroughSpeechProcessor()
 ) throws -> TestAppModelFixture {
     let fileManager = FileManager.default
@@ -206,6 +207,7 @@ private func makeTestAppModel(
 
     let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
     let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+    configureUserDefaults(userDefaults)
     let watcher = FakeTranscriptFileWatcher()
     let liveReadWatcher = FakeTranscriptFileWatcher()
     let fakeDriver = FakeSpeechBackendDriver(
@@ -2029,6 +2031,51 @@ struct AppModelTests {
 
         fixture.model.autoLiveSpeakNewSessions = false
         #expect(!fixture.userDefaults.bool(forKey: "autoLiveSpeakNewSessions"))
+    }
+
+    @Test
+    @MainActor
+    func codexRewriterUsesEvaluatedDefaults() throws {
+        let fixture = try makeTestAppModel()
+        defer { fixture.cleanup() }
+
+        #expect(fixture.model.codexCLIModel == .gpt56Luna)
+        #expect(fixture.model.codexCLIEffort == .low)
+        #expect(fixture.model.codexCLIVerbosity == .low)
+        #expect(!fixture.model.codexCLIFastModeEnabled)
+    }
+
+    @Test
+    @MainActor
+    func codexFastModePreferencePersistsAndRestores() throws {
+        let fixture = try makeTestAppModel(configureUserDefaults: { userDefaults in
+            userDefaults.set(true, forKey: "codexCLIFastModeEnabled")
+        })
+        defer { fixture.cleanup() }
+
+        #expect(fixture.model.codexCLIFastModeEnabled)
+
+        fixture.model.codexCLIFastModeEnabled = false
+        #expect(!fixture.userDefaults.bool(forKey: "codexCLIFastModeEnabled"))
+    }
+
+    @Test
+    @MainActor
+    func retiredSparkPreferenceMigratesToLunaAndPersists() throws {
+        let fixture = try makeTestAppModel(configureUserDefaults: { userDefaults in
+            userDefaults.set(
+                CodexCLIModel.retiredSparkRawValue,
+                forKey: "codexCLIModel"
+            )
+        })
+        defer { fixture.cleanup() }
+
+        #expect(CodexCLIModel(rawValue: CodexCLIModel.retiredSparkRawValue) == nil)
+        #expect(fixture.model.codexCLIModel == .gpt56Luna)
+        #expect(
+            fixture.userDefaults.string(forKey: "codexCLIModel")
+                == CodexCLIModel.gpt56Luna.rawValue
+        )
     }
 
     // MARK: - Fixtures

@@ -3,9 +3,9 @@ import Foundation
 // Shared system prompt for the CLI speech rewriter, used by both
 // ClaudeCLISpeechProcessor and CodexCLISpeechProcessor. The rules
 // are about TTS output shape, not about which CLI delivers them,
-// so the same instructions produce equivalent rewrites regardless
-// of backend. Centralising here removes the trap of editing one
-// processor and forgetting to mirror to the other.
+// so centralising here removes the trap of editing one processor and
+// forgetting to mirror to the other. Delivery context still affects
+// model behavior; shared text does not replace cross-backend evals.
 //
 // Forward extensibility: each processor takes `instructions: String`
 // as an init parameter that defaults to `defaultText` here. A
@@ -40,6 +40,14 @@ import Foundation
 //    one character at a time. Splitting on case/underscore
 //    boundaries keeps the words intact while giving `say` natural
 //    word breaks.
+//  - Without an explicit semantics-not-syntax rule, some models read
+//    braces and leading enum-case dots aloud while others silently
+//    drop declaration kinds or control flow. Both are bad: one sounds
+//    like source code, the other changes its meaning.
+//  - Without an explicit ordered-list example, some models preserve
+//    raw `1.`, `2.`, `3.` markers even after being told to strip
+//    markdown. Spoken transitions retain the order without making a
+//    speech engine pronounce punctuation.
 //  - Without the angle-bracket strip, the macOS `say` engine
 //    frequently truncates mid-sentence when it encounters `<` or
 //    `>` — most common around HTML/XML tags or generic type
@@ -55,8 +63,7 @@ import Foundation
 //    "Describe code" → "Read code" so no body rule pulls back
 //    toward outside-observer voice.
 //
-// Keep all the rules. They add ~1000 chars to the prompt and the
-// latency impact is within API-side noise.
+// Preserve these rules unless fixture evidence supports a change.
 enum SpeechRewriterInstructions {
     static let defaultText = """
     The input is another AI model's reply to a user. Your task is to \
@@ -69,7 +76,9 @@ enum SpeechRewriterInstructions {
     outside.
 
     Strip all markdown (headings, bold, italic, code fences, table pipes, \
-    bullet and numbered list markers).
+    bullet and numbered list markers). Preserve ordered-list sequence \
+    with spoken transitions such as "First," "Second," and "Third," \
+    never raw markers such as "1.", "2.", or "3.".
 
     NEVER spell URLs or file paths out loud character by character \
     (no "dot com slash benchmarks," no "slash Users slash malo slash …"). \
@@ -105,10 +114,16 @@ enum SpeechRewriterInstructions {
     A short lead-in like "the draft reads:" is fine before a \
     verbatim section.
 
-    Read code in natural English, preserving every identifier \
-    exactly as named. For multi-word identifiers in any case style — \
-    camelCase, snake_case, PascalCase, kebab-case — split on word \
-    boundaries with spaces so the words read naturally: \
+    Translate code semantics into natural English; do not read source \
+    tokens aloud. Preserve every declaration kind (such as enum, case, \
+    constant or let, variable or var, function, and property), every \
+    identifier, type, literal, comparison, control-flow relationship, \
+    branch, and return value. Never speak braces, parentheses, colons, \
+    leading dots on enum cases, or phrases such as "open brace" and \
+    "close brace." Express nesting and structure with sentences instead. \
+    For multi-word identifiers in any case style — camelCase, snake_case, \
+    PascalCase, kebab-case — split on word boundaries with spaces so the \
+    words read naturally: \
     `processedTranscriptMessageBuffer` becomes "processed transcript \
     message buffer," `MAX_RETRY_COUNT` becomes "max retry count," \
     `user-id-token` becomes "user id token." Single-word identifiers \

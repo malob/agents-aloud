@@ -1,0 +1,280 @@
+import Foundation
+import Testing
+@testable import AgentsAloud
+
+struct CodexCLISpeechProcessorTests {
+    @Test
+    func defaultInvocationUsesEvaluatedConfigurationAndReturnsRewrite() async throws {
+        let fakeCLI = try makeFakeCLI()
+        defer { fakeCLI.cleanup() }
+
+        let processor = CodexCLISpeechProcessor(binaryLocator: { fakeCLI.scriptURL })
+        let input = "A table, a [link](https://example.com), and `code`."
+
+        let output = await processor.process(text: input)
+
+        #expect(output == "Speech-friendly rewrite.")
+        #expect(try String(contentsOf: fakeCLI.stdinURL, encoding: .utf8) == input)
+
+        let arguments = try String(contentsOf: fakeCLI.argumentsURL, encoding: .utf8)
+        #expect(arguments.contains("--json\n"))
+        #expect(arguments.contains("--model\n\(CodexCLIModel.defaultValue.cliArgument)\n"))
+        #expect(
+            arguments.contains(
+                "-c\nmodel_reasoning_effort=\"\(CodexCLIEffort.defaultValue.cliArgument)\"\n"
+            )
+        )
+        #expect(
+            arguments.contains(
+                "-c\nmodel_verbosity=\"\(CodexCLIVerbosity.defaultValue.cliArgument)\"\n"
+            )
+        )
+        #expect(!arguments.contains("service_tier="))
+        #expect(!arguments.contains("model_instructions_file="))
+    }
+
+    @Test
+    func jsonTerminalEventReturnsBeforeProcessExitAndUsesAgentMessage() async throws {
+        let fakeCLI = try makeFakeCLI(behavior: .jsonEarlySuccess)
+        defer { fakeCLI.cleanup() }
+
+        let processor = CodexCLISpeechProcessor(binaryLocator: { fakeCLI.scriptURL })
+        let result = await processor.processForEvaluation(text: "Rewrite me.")
+
+        #expect(result.text == "JSON rewrite.")
+        #expect(result.metrics?.completionSource == .jsonTerminalEvent)
+        #expect(result.metrics?.tokenUsage?.inputTokens == 120)
+        #expect(FileManager.default.fileExists(atPath: fakeCLI.startedURL.path))
+        #expect(!FileManager.default.fileExists(atPath: fakeCLI.exitedURL.path))
+
+        try await waitUntil(timeout: .seconds(3)) {
+            FileManager.default.fileExists(atPath: fakeCLI.exitedURL.path)
+        }
+    }
+
+    @Test
+    func jsonEvaluationModeRecordsTerminalAndExitFromOneInvocation() async throws {
+        let fakeCLI = try makeFakeCLI(behavior: .jsonEarlySuccess)
+        defer { fakeCLI.cleanup() }
+
+        let processor = CodexCLISpeechProcessor(
+            executionMode: .jsonEventsAndProcessExit,
+            binaryLocator: { fakeCLI.scriptURL }
+        )
+        let result = await processor.processForEvaluation(text: "Rewrite me.")
+
+        #expect(result.text == "JSON rewrite.")
+        #expect(result.metrics?.completionSource == .jsonTerminalEvent)
+        #expect(FileManager.default.fileExists(atPath: fakeCLI.exitedURL.path))
+        let turnCompleted = try #require(result.metrics?.callToTurnCompletedMilliseconds)
+        let processExited = try #require(result.metrics?.callToProcessExitMilliseconds)
+        #expect(turnCompleted < processExited)
+        #expect(processExited - turnCompleted > 700)
+        #expect(result.metrics?.callToReturnMilliseconds ?? 0 >= processExited)
+    }
+
+    @Test
+    func malformedJSONDisablesEarlyReturnAndUsesOutputFileFallback() async throws {
+        let fakeCLI = try makeFakeCLI(behavior: .malformedJSONThenFallback)
+        defer { fakeCLI.cleanup() }
+
+        let processor = CodexCLISpeechProcessor(binaryLocator: { fakeCLI.scriptURL })
+        let result = await processor.processForEvaluation(text: "Rewrite me.")
+
+        #expect(result.text == "Fallback rewrite.")
+        #expect(result.metrics?.completionSource == .outputFileFallback)
+        #expect(result.metrics?.malformedJSONLineCount == 1)
+        #expect(FileManager.default.fileExists(atPath: fakeCLI.exitedURL.path))
+    }
+
+    @Test
+    func failedTurnDoesNotReturnEarlierAgentItem() async throws {
+        let fakeCLI = try makeFakeCLI(behavior: .jsonTurnFailed)
+        defer { fakeCLI.cleanup() }
+
+        let input = "Keep this source."
+        let processor = CodexCLISpeechProcessor(binaryLocator: { fakeCLI.scriptURL })
+        let result = await processor.processForEvaluation(text: input)
+
+        #expect(result.text == input)
+        #expect(!result.wasRewritten)
+        #expect(result.metrics?.completionSource == .jsonTerminalEvent)
+        #expect(!FileManager.default.fileExists(atPath: fakeCLI.exitedURL.path))
+
+        try await waitUntil(timeout: .seconds(3)) {
+            FileManager.default.fileExists(atPath: fakeCLI.exitedURL.path)
+        }
+    }
+
+    @Test
+    func fastInvocationOptsIntoFastServiceTier() async throws {
+        let fakeCLI = try makeFakeCLI()
+        defer { fakeCLI.cleanup() }
+
+        let processor = CodexCLISpeechProcessor(
+            useFastTier: true,
+            binaryLocator: { fakeCLI.scriptURL }
+        )
+
+        let output = await processor.process(text: "Rewrite me.")
+
+        #expect(output == "Speech-friendly rewrite.")
+        let arguments = try String(contentsOf: fakeCLI.argumentsURL, encoding: .utf8)
+        #expect(arguments.contains("-c\nservice_tier=\"fast\"\n"))
+    }
+
+    @Test
+    func modelInstructionsFilePromotesRubricAndUsesStdinAsUserPrompt() async throws {
+        let fakeCLI = try makeFakeCLI()
+        defer { fakeCLI.cleanup() }
+
+        let processor = CodexCLISpeechProcessor(
+            instructionDelivery: .modelInstructionsFile,
+            binaryLocator: { fakeCLI.scriptURL }
+        )
+        let input = "Rewrite only this source message."
+
+        let output = await processor.process(text: input)
+
+        #expect(output == "Speech-friendly rewrite.")
+        #expect(try String(contentsOf: fakeCLI.stdinURL, encoding: .utf8) == input)
+        #expect(
+            try String(contentsOf: fakeCLI.instructionsCaptureURL, encoding: .utf8)
+                == SpeechRewriterInstructions.defaultText
+        )
+
+        let arguments = try String(contentsOf: fakeCLI.argumentsURL, encoding: .utf8)
+        #expect(arguments.contains("-c\nmodel_instructions_file=\""))
+        #expect(arguments.hasSuffix("-\n"))
+
+        let instructionsPath = try String(
+            contentsOf: fakeCLI.instructionsPathURL,
+            encoding: .utf8
+        )
+        #expect(!FileManager.default.fileExists(atPath: instructionsPath))
+    }
+
+    private struct FakeCLI {
+        let temporaryDirectory: URL
+        let scriptURL: URL
+        let argumentsURL: URL
+        let stdinURL: URL
+        let instructionsCaptureURL: URL
+        let instructionsPathURL: URL
+        let startedURL: URL
+        let exitedURL: URL
+
+        func cleanup() {
+            try? FileManager.default.removeItem(at: temporaryDirectory)
+        }
+    }
+
+    private enum FakeBehavior {
+        case outputFileOnly
+        case jsonEarlySuccess
+        case malformedJSONThenFallback
+        case jsonTurnFailed
+    }
+
+    private func makeFakeCLI(behavior: FakeBehavior = .outputFileOnly) throws -> FakeCLI {
+        let fileManager = FileManager.default
+        let temporaryDirectory = fileManager.temporaryDirectory
+            .appendingPathComponent("CodexCLISpeechProcessorTests-\(UUID().uuidString)", isDirectory: true)
+        let scriptURL = temporaryDirectory.appendingPathComponent("fake-codex.sh")
+        let argumentsURL = temporaryDirectory.appendingPathComponent("arguments.txt")
+        let stdinURL = temporaryDirectory.appendingPathComponent("stdin.txt")
+        let instructionsCaptureURL = temporaryDirectory.appendingPathComponent("instructions.txt")
+        let instructionsPathURL = temporaryDirectory.appendingPathComponent("instructions-path.txt")
+        let startedURL = temporaryDirectory.appendingPathComponent("started")
+        let exitedURL = temporaryDirectory.appendingPathComponent("exited")
+
+        try fileManager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+
+        let behaviorScript: String = switch behavior {
+        case .outputFileOnly:
+            """
+            /usr/bin/printf '%s' 'Speech-friendly rewrite.' > "$output_file"
+            """
+        case .jsonEarlySuccess:
+            """
+            /usr/bin/touch '\(startedURL.path)'
+            /usr/bin/printf '%s\\n' '{"type":"thread.started","thread_id":"thread-1"}'
+            /usr/bin/printf '%s\\n' '{"type":"turn.started"}'
+            /usr/bin/printf '%s\\n' '{"type":"item.completed","item":{"id":"item-1","type":"agent_message","text":"JSON rewrite."}}'
+            /usr/bin/printf '%s\\n' '{"type":"turn.completed","usage":{"input_tokens":120,"cached_input_tokens":80,"output_tokens":14,"reasoning_output_tokens":3}}'
+            /bin/sleep 1
+            /usr/bin/printf '%s' 'Late file rewrite.' > "$output_file"
+            /usr/bin/touch '\(exitedURL.path)'
+            """
+        case .malformedJSONThenFallback:
+            """
+            /usr/bin/printf '%s\\n' 'not-json'
+            /usr/bin/printf '%s\\n' '{"type":"item.completed","item":{"id":"item-1","type":"agent_message","text":"Untrusted JSON rewrite."}}'
+            /usr/bin/printf '%s\\n' '{"type":"turn.completed","usage":{"input_tokens":120,"cached_input_tokens":80,"output_tokens":14,"reasoning_output_tokens":3}}'
+            /usr/bin/printf '%s' 'Fallback rewrite.' > "$output_file"
+            /usr/bin/touch '\(exitedURL.path)'
+            """
+        case .jsonTurnFailed:
+            """
+            /usr/bin/touch '\(startedURL.path)'
+            /usr/bin/printf '%s\\n' '{"type":"item.completed","item":{"id":"item-1","type":"agent_message","text":"Do not return me."}}'
+            /usr/bin/printf '%s\\n' '{"type":"turn.failed","error":{"message":"fixture failure"}}'
+            /bin/sleep 1
+            /usr/bin/printf '%s' 'Do not use fallback after failed turn.' > "$output_file"
+            /usr/bin/touch '\(exitedURL.path)'
+            """
+        }
+
+        let script = """
+        #!/bin/sh
+        arguments_file='\(argumentsURL.path)'
+        stdin_file='\(stdinURL.path)'
+        instructions_capture_file='\(instructionsCaptureURL.path)'
+        instructions_path_file='\(instructionsPathURL.path)'
+        output_file=''
+        model_instructions_file=''
+
+        for argument in "$@"; do
+            /usr/bin/printf '%s\n' "$argument" >> "$arguments_file"
+            case "$argument" in
+                model_instructions_file=*)
+                    model_instructions_file=$(/usr/bin/printf '%s' "$argument" | /usr/bin/sed -e 's/^model_instructions_file="//' -e 's/"$//')
+                    ;;
+            esac
+        done
+
+        while [ "$#" -gt 0 ]; do
+            if [ "$1" = '--output-last-message' ]; then
+                output_file="$2"
+                shift 2
+            else
+                shift
+            fi
+        done
+
+        /bin/cat > "$stdin_file"
+        if [ -n "$model_instructions_file" ]; then
+            /usr/bin/printf '%s' "$model_instructions_file" > "$instructions_path_file"
+            /bin/cp "$model_instructions_file" "$instructions_capture_file"
+        fi
+        [ -n "$output_file" ] || exit 64
+        \(behaviorScript)
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try fileManager.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: scriptURL.path
+        )
+
+        return FakeCLI(
+            temporaryDirectory: temporaryDirectory,
+            scriptURL: scriptURL,
+            argumentsURL: argumentsURL,
+            stdinURL: stdinURL,
+            instructionsCaptureURL: instructionsCaptureURL,
+            instructionsPathURL: instructionsPathURL,
+            startedURL: startedURL,
+            exitedURL: exitedURL
+        )
+    }
+}

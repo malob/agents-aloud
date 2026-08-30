@@ -1,24 +1,17 @@
 import Foundation
 
 // Effort level passed to `codex exec -c model_reasoning_effort=<level>`
-// for the Codex CLI speech rewriter. The CLI accepts: minimal, low,
-// medium, high, xhigh. (No `max` — that's a Claude-only level.)
-//
-// Defaults to `low` based on the eval matrix
-// (`eval-output/codex-eval-matrix-*.md`): on gpt-5.5 and gpt-5.3-codex-
-// spark, output quality at low was indistinguishable from medium and
-// high for our markdown→speech task. Low was also the fastest of the
-// tested rungs.
-//
-// We don't expose `minimal` in the picker — it wasn't tested in the
-// eval and is too aggressive for a default-style production knob. If
-// a user needs to drop further, they can override via a future
-// `-c model_reasoning_effort="minimal"` setting; the enum can grow.
+// for the Codex CLI speech rewriter. Models can expose additional
+// upper rungs; this picker keeps the common low-through-xhigh subset.
+// The strict 2026-08 eval selected low for the Luna default. Luna held
+// every fixture requirement across three consecutive runs at this rung.
 enum CodexCLIEffort: String, CaseIterable, Identifiable {
     case low
     case medium
     case high
     case xhigh
+
+    static let defaultValue: Self = .low
 
     var id: String { rawValue }
 
@@ -34,13 +27,13 @@ enum CodexCLIEffort: String, CaseIterable, Identifiable {
     var detailText: String {
         switch self {
         case .low:
-            return "Fastest. Quality indistinguishable from medium in our eval."
+            return "Recommended default. Luna passed every strict speech fixture at this setting."
         case .medium:
-            return "Slower than low without a measurable quality gain on this task."
+            return "More reasoning than the evaluated default, with additional latency."
         case .high:
-            return "Noticeably slower with no measurable quality gain over low or medium."
+            return "Higher reasoning effort for unusually structure-heavy input. Expect more latency."
         case .xhigh:
-            return "Slowest. Maximum reasoning effort offered by the Codex CLI."
+            return "Highest shared tier exposed by this app. Use only if lower settings miss detail."
         }
     }
 

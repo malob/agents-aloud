@@ -34,7 +34,10 @@ Sources/
 │   ├── StreamingAudioPlayer      AVAudioEngine wrapper for ElevenLabs PCM streams
 │   ├── ElevenLabsClient          URLSession TTS client
 │   ├── ClaudeCLISpeechProcessor  optional rewriter via `claude --print`
-│   ├── CodexCLISpeechProcessor   optional rewriter via `codex exec`
+│   ├── CodexCLISpeechProcessor   active Codex rewriter via per-message `codex exec --json`
+│   ├── CodexExecJSONStream       incremental JSONL parser; completed turn before process exit
+│   ├── CodexAppServerSpeechProcessor parked persistent-process prototype; not wired into AppModel
+│   ├── CodexLeanModelCatalog     prototype-only tool metadata isolation
 │   └── NowPlayingCoordinator     MPNowPlayingInfoCenter + media-key bridge
 ├── Stores/
 │   └── AppModel          @MainActor @Observable; top-level coordinator
@@ -43,6 +46,21 @@ Sources/
 ```
 
 ## Load-bearing decisions (don't re-derive these)
+
+- **Codex speech rewriting uses per-message `exec --json`, not App Server.**
+  New preferences default to GPT-5.6 Luna / low reasoning / low verbosity /
+  Standard; Fast is an explicit Settings opt-in, and retired Spark preferences
+  migrate to Luna. The shipping processor keeps the speech rubric in the prompt
+  argument and returns the completed agent message only after successful
+  `turn.completed`, while a bounded background reaper owns process teardown.
+  The 2026-08-25 fixture run measured roughly 0.5 seconds saved in that teardown
+  tail. Replacement instructions and the persistent App Server prototype remain
+  eval-only choices: much smaller input, but no demonstrated completion-latency
+  win and a serious build-to-regenerate command mutation in the replacement
+  variants. TTS still waits for the whole rewrite. Do not wire App Server into
+  the app merely because its code is present. Decisions, failure-path caveats,
+  tracked evidence, and exact restart commands:
+  [docs/rewriter-optimization.md](docs/rewriter-optimization.md).
 
 - **`swift build`-based adhoc signing prompts the Keychain on every
   rebuild.** The fix: `build_and_run.sh` auto-signs with the user's

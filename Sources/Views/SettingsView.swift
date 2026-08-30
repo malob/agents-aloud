@@ -261,7 +261,7 @@ private struct RewriterSettingsTab: View {
         switch model.speechTextOptimizationMode {
         case .off: return 240
         case .claudeCLI: return 460
-        case .codexCLI: return 560
+        case .codexCLI: return 640
         }
     }
 
@@ -320,6 +320,12 @@ private struct RewriterSettingsTab: View {
             }
 
             Text(model.codexCLIVerbosity.detailText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Toggle("Fast mode", isOn: $model.codexCLIFastModeEnabled)
+
+            Text("Runs supported models at about 1.5× speed. GPT-5.6 and GPT-5.5 use 2.5× the Standard ChatGPT credits while Fast is enabled.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

@@ -1,0 +1,223 @@
+# Speech rewriter optimization checkpoint
+
+Paused by product decision on 2026-08-30. Keep the completed exec-JSON
+optimization and move on; App Server is a retained experiment, not pending
+production wiring. This document is the starting point if the work resumes.
+
+## What is active
+
+- The Codex option in Settings uses `CodexCLISpeechProcessor`. It starts a new
+  `codex exec --json` process for each eligible message; there is no persistent
+  Codex process in the shipping path.
+- New preferences default to GPT-5.6 Luna, low reasoning, low verbosity, and
+  Standard service tier. Existing valid preferences are preserved. Retired
+  Spark model preferences migrate to Luna and the migration is persisted.
+  Terra and GPT-5.5 remain selectable.
+- Fast mode is a persisted, explicit opt-in in Settings > Rewriter. It sends
+  `service_tier="fast"`; Standard omits that override. Recheck the current
+  provider's availability and credit rate before changing the UI's cost copy.
+- The shared speech rubric remains a prompt argument; source text arrives on
+  stdin. It preserves voice, quotes, code semantics and ordered steps while
+  removing speech-hostile Markdown, paths and URL spelling. The rubric also
+  serves the Claude rewriter, so edits require cross-backend consideration.
+- `CodexExecJSONStream` incrementally parses fragmented JSONL, selects the
+  latest completed agent message, and releases it only on successful
+  `turn.completed`. A complete agent item by itself is not sufficient: the
+  turn can still fail. These events are documented in
+  [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode).
+- A background reaper owns the remaining process lifetime and temp-file
+  cleanup. Cancellation, timeout, malformed output, and failed turns retain
+  the existing source-text fallback contract. The output file is retained as
+  a fallback after a successful exit without usable JSON completion, not as a
+  way to accept an explicitly failed turn.
+- TTS starts only after a complete rewrite. JSON transport does not mean
+  progressive TTS.
+
+The 8,000-character bypass and 60-second timeout are unchanged. The production
+`SpeechTextProcessor` contract still returns only a string; see the failure-UI
+limitation below.
+
+## What is experimental
+
+`CodexAppServerSpeechProcessor` is compiled and tested but is never constructed
+by `AppModel` and is not exposed in Settings. Its lifecycle is:
+
+1. Launch a private stdio App Server and initialize it once.
+2. Create a fresh ephemeral root thread for each rewrite, with the speech
+   rubric as `baseInstructions` and the source as the turn input.
+3. Observe agent deltas for measurements only, then return the final/null-phase
+   agent message from the successful authoritative `turn/completed` items.
+4. Unsubscribe the thread and reuse the process, rotating it after 20 successful
+   rewrites. Do not reuse conversation history between source messages.
+
+This uses the connection/thread/turn lifecycle in the official
+[App Server documentation](https://learn.chatgpt.com/docs/app-server).
+The prototype was validated against **codex-cli 0.149.1 on 2026-08-25**. Its
+schema and isolation flags are version-sensitive; this is not a promise of
+compatibility with every later CLI.
+
+Isolation is intentionally stronger than the shipping exec path:
+
+- A private temporary Codex home and empty workspace; the saved `auth.json`
+  is linked, never printed or included in reports. `account/read` must confirm
+  ChatGPT-account auth. The process otherwise inherits the parent environment;
+  an environment allowlist/scrub remains production-hardening work.
+  Do not add an API-key fallback: reusing the user's subscription is a product
+  requirement for this experiment.
+- Read-only sandbox, never approvals, built-in OpenAI provider, and explicit
+  disabling/verification of apps, plugins, skills, hooks, MCP and tool modes.
+  Unknown client actions or tool attempts fail closed; do not weaken preflight
+  checks merely to get a new CLI version to run.
+- `CodexLeanModelCatalog` derives a one-model catalog from the selected binary's
+  `debug models --bundled` result. It preserves the model entry except for
+  `tool_mode="direct"` and `apply_patch_tool_type=null`, because the bundled
+  Luna metadata otherwise forces coding tool surfaces back on.
+- Cancellation during initialization and during a turn, bounded TERM/KILL
+  shutdown, and process reuse are covered with fake-protocol tests. Long-lived
+  token refresh and CLI-update compatibility still need production-level
+  qualification before UI integration.
+
+Two additional exec modes remain as measurement seams:
+
+- `.outputFileAfterExit`: original process-exit baseline.
+- `.jsonEventsAndProcessExit`: records terminal completion and process exit
+  from the same inference, then waits for exit so the next fixture does not
+  overlap teardown. Production uses `.jsonEvents` instead.
+
+`.modelInstructionsFile` is also eval-only. It replaces built-in base
+instructions rather than merely appending the rubric, but does not itself
+remove every other piece of the agent request. See the
+[configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference).
+
+## Evidence and decision
+
+The following synthetic-fixture reports are intentionally tracked despite
+`eval-output/` being ignored for ordinary generated runs:
+
+- [32-call transport comparison, raw inputs and outputs](../eval-output/codex-eval-transport-app-server-2026-08-25T20-50-58Z.md).
+- [Independent metric/semantic review of that run](../eval-output/codex-eval-transport-app-server-2026-08-25T20-50-58Z-analysis.md).
+- [Earlier instruction-file / reasoning-none experiment](../eval-output/codex-eval-instructions-none-2026-08-25T19-16-55Z.md).
+  This is historical evidence from an earlier driver, not another test entry
+  point in the current harness. We chose to retain low reasoning and not pursue
+  none further.
+
+The transport run used Luna / low reasoning / low verbosity / Standard,
+8 fixtures times 4 backends, balanced order, one sample per cell:
+
+| Backend | Median usable completion | Median input tokens | Reviewed semantic checks |
+|---|---:|---:|---:|
+| A: exec output file | 7,544 ms | not recorded | 291/292 |
+| B: exec JSON, prompt rubric | 6,023 ms | 10,459.5 | 291/292 |
+| C: exec JSON, replacement rubric | 6,874.5 ms | 7,284.5 | 291/292 |
+| D: lean App Server, replacement rubric | 6,542 ms | 889.5 | 290/292 |
+
+The causal win is **about half a second**, measured from terminal completion
+to exit within the same call: median 486.5 ms for B and 510 ms for C. Do not
+attribute the entire separate-call A-to-B difference to JSON.
+
+Replacement instructions reduced input by about 30.5%; the lean App Server
+package reduced it by 91.5% versus B. This did not establish faster completed
+rewrites: D won 4/8 against C, with paired median 339 ms slower but mean 118 ms
+faster. Server initialization was only 60–77 ms; that metric excludes pre-launch
+catalog extraction/temp setup, while total cold time includes them.
+
+Cold and warm D use different fixture variants. Their headline medians cannot
+isolate persistence. Prompt caching and generated-token counts also differed.
+One stochastic sample per cell is enough for exploration, not a reliable speed
+ranking. The first App Server text delta is not comparable to exec's first
+lifecycle event; neither is completion-only latency.
+
+The original lexical matcher produced 134 flags, 129 of which were false
+positives on independent review (spoken numbers/times, identifier splitting,
+articles, and equivalent phrasing). It has since been hardened, so a rerun's
+raw aggregate score is not directly comparable. These counts were adjudicated
+by independent coding-agent reviewers, not a human rating panel, and still
+conceal severity:
+
+- A, B and D omitted the job identifier `184` from raw URL evidence.
+- C and D changed `build-queue-fixtures.sh` into a regenerate-fixtures action.
+  This actionable mutation blocks promoting either replacement variant. The
+  shared mutation suggests prompt formulation or model variance, not proof of
+  an App Server transport defect.
+
+Keep B active. Keep C/D parked. Do not describe any backend as perfectly
+faithful based on this run.
+
+## Verification and benchmark commands
+
+Checkpoint verification on 2026-08-30: all 185 local tests passed. The hosted
+benchmarks were not rerun; their measurements remain explicitly dated above.
+
+Unset the opt-ins for hosted speech evals and ElevenLabs live tests when running
+the local verification gate:
+
+```sh
+env -u ENABLE_SPEECH_EVAL -u ELEVENLABS_API_KEY swift test
+git diff --check
+```
+
+For a signed manual-test build, use `./script/build_and_run.sh`; plain
+`swift build` does not stage asset catalogs or preserve the app's signing
+identity. Normal tests cover default/migration/Fast settings, fragmented JSON,
+early return and teardown timing, fallback/failure behavior, persistent-process
+reuse, fresh threads, tool rejection, cold/active cancellation and final versus
+commentary selection.
+
+Only when intentionally resuming hosted evaluation, with the CLI installed
+and the desired account already authenticated (these consume its usage):
+
+```sh
+# One call using the current shipping defaults.
+ENABLE_SPEECH_EVAL=1 swift test --filter CodexCLISpeechEvalTests/smokeSingleInvocation
+
+# Two calls through one App Server: cold, then warm.
+ENABLE_SPEECH_EVAL=1 swift test --filter CodexCLISpeechEvalTests/smokePersistentAppServer
+
+# The balanced 32-call A/B/C/D comparison described above.
+ENABLE_SPEECH_EVAL=1 swift test --filter CodexCLISpeechEvalTests/emitExecJSONAndAppServerComparison
+
+# Optional broader 12-call model/effort/verbosity sweep, not the transport gate.
+ENABLE_SPEECH_EVAL=1 swift test --filter CodexCLISpeechEvalTests/emitMatrixComparisonEval
+```
+
+Run one named eval at a time, not the whole env-enabled suite: Swift Testing
+can otherwise run different hosted evals concurrently and contaminate timings.
+The comparison currently pins Standard; changing the Settings Fast toggle does
+not change the benchmark. Reports are emitted before the final quality gate,
+so a nonzero test result can still contain valid measurements and outputs.
+Inspect protocol failures separately from semantic/lexical flags. The archived
+32-call run passed its protocol gates but failed its zero-quality-flags gate.
+
+## Known limits and resuming work
+
+Nothing below is required to keep using the current optimization:
+
+1. **Visible failure path:** source-text fallback is still silent in the UI.
+   Introduce an explicit outcome distinguishing rewrite success, deliberate
+   bypass, failure, and cancellation; unchanged text is not proof of failure.
+   Show a non-disruptive explanation when raw source is read after an error.
+2. **If revisiting App Server:** record `codex --version`, recheck its generated
+   schema (`codex app-server generate-json-schema --help`) and model catalog,
+   then rerun the local lifecycle/isolation tests before hosted smoke tests.
+   Preserve no-tool execution and subscription auth. Qualify refresh, exit,
+   reconnection, and version mismatch behavior before wiring Settings/AppModel.
+3. **If revisiting replacement instructions:** preserve exact action verbs,
+   command basenames, and meaningful URL identifiers, then repeat each fixture
+   at least three times with counterbalanced order. Keep the exec-JSON prompt
+   backend as a control. Record call-to-turn-start overhead explicitly and
+   compare cold/warm runs of the same inputs before claiming a persistence win.
+4. **Deferred by choice:** progressive TTS, raw Responses API/API-key support,
+   and conservative local bypass/Markdown cleanup. No need to re-open these
+   merely to finish the App Server experiment. The local bypass idea is also
+   recorded in [TODO.md](../TODO.md).
+
+## Code map
+
+- [Production processor and execution modes](../Sources/Services/CodexCLISpeechProcessor.swift)
+- [JSONL parser](../Sources/Services/CodexExecJSONStream.swift)
+- [Parked App Server prototype](../Sources/Services/CodexAppServerSpeechProcessor.swift)
+- [Lean model catalog](../Sources/Services/CodexLeanModelCatalog.swift)
+- [Shared rubric](../Sources/Models/SpeechRewriterInstructions.swift)
+- [Settings persistence and processor selection](../Sources/Stores/AppModel.swift)
+- [Rewriter settings UI](../Sources/Views/SettingsView.swift)
+- [Fixture inputs, requirements, ordering and report generation](../Tests/CodexCLISpeechEvalTests.swift)

@@ -8,14 +8,15 @@ import Foundation
 // listened audio; at high it gets meaningfully wordier without
 // adding new information.
 //
-// Defaults to `medium` because the user-tested-this-in-the-loop
-// preference is for slightly smoother prose between sentences when
-// hearing the rewrite read aloud. `low` is available for users who
-// want the tightest possible output.
+// Defaults to `low`: after the shared prompt made code semantics and
+// ordered-list transitions explicit, it was complete and natural in
+// three consecutive Luna runs without medium's extra phrasing.
 enum CodexCLIVerbosity: String, CaseIterable, Identifiable {
     case low
     case medium
     case high
+
+    static let defaultValue: Self = .low
 
     var id: String { rawValue }
 
@@ -30,9 +31,9 @@ enum CodexCLIVerbosity: String, CaseIterable, Identifiable {
     var detailText: String {
         switch self {
         case .low:
-            return "Tightest output. Short sentences with minimal connective tissue."
+            return "Recommended default. Complete, natural output with minimal connective tissue."
         case .medium:
-            return "Recommended default. Smoother prose with light connectives — reads better as listened audio."
+            return "Smoother prose with light connectives and slightly longer output."
         case .high:
             return "Wordier prose. Adds connective tissue and softening phrases without new information."
         }

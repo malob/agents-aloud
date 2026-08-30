@@ -2,41 +2,45 @@ import Foundation
 
 // Which OpenAI Codex model the CLI-backed speech rewriter calls.
 //
-// Defaults to gpt-5.5 because the 54-run eval matrix
-// (`eval-output/codex-eval-matrix-*.md`) showed:
+// The 2026-08 strict speech eval covered tables, labeled and bare URLs,
+// paths, code semantics, long identifiers, lists, strong negation, and
+// verbatim passages. With the hardened shared prompt, Terra at medium
+// effort / low verbosity and Luna at low / low both held across three
+// consecutive runs and tied on latency (~13s here). Luna is the default:
+// this app targets users with a paid Codex plan, and Luna matched Terra's
+// fidelity and latency at a materially lower credit rate. GPT-5.5 stays
+// as the established control, and Terra remains available as a fallback
+// choice for accounts where Luna is unavailable.
 //
-//   - gpt-5.4-mini: unreliable. 4 of 18 settings leaked raw Swift code
-//     verbatim into the rewrite output (disastrous for TTS). Skipped
-//     entirely from the user-facing picker.
-//   - gpt-5.5: reliable across all 18 settings, ~7-10s per message,
-//     output quality comparable to Claude Sonnet for our task.
-//   - gpt-5.3-codex-spark: fastest of the three (~3.6-7s) and reliable
-//     across all 18 settings. Limited to ChatGPT Pro and labeled
-//     "research preview" — we expose it as an opt-in alternative
-//     rather than as the default so non-Pro users aren't blocked.
-//
-// Cost scales meaningfully across these models — gpt-5.5 is ~2x the
-// per-token credit cost of gpt-5.4 and ~7x gpt-5.4-mini per OpenAI's
-// rate card. Still negligible at conversational message volume.
+// Spark is deliberately absent. Its separate usage cap caused every
+// rewrite to fail and silently pass raw markdown through to TTS, which
+// is exactly the failure this model picker must avoid.
 enum CodexCLIModel: String, CaseIterable, Identifiable {
+    case gpt56Luna = "gpt-5.6-luna"
+    case gpt56Terra = "gpt-5.6-terra"
     case gpt55 = "gpt-5.5"
-    case codexSpark53 = "gpt-5.3-codex-spark"
+
+    static let defaultValue: Self = .gpt56Luna
+    static let retiredSparkRawValue = "gpt-5.3-codex-spark"
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
+        case .gpt56Luna: return "GPT-5.6 Luna"
+        case .gpt56Terra: return "GPT-5.6 Terra"
         case .gpt55: return "GPT-5.5"
-        case .codexSpark53: return "GPT-5.3 Codex Spark"
         }
     }
 
     var detailText: String {
         switch self {
+        case .gpt56Luna:
+            return "Recommended for paid Codex plans. Matched Terra's fidelity and latency in our strict speech eval at a lower credit rate."
+        case .gpt56Terra:
+            return "Strong fidelity and comparable latency. Use if Luna is unavailable on your Codex plan."
         case .gpt55:
-            return "Reliable balance of speed, quality, and consistency. Recommended default."
-        case .codexSpark53:
-            return "Faster than GPT-5.5 in our eval. Research preview — only available on ChatGPT Pro accounts and may change without notice."
+            return "Established, reliable baseline. Slightly slower than the GPT-5.6 models in our current eval."
         }
     }
 

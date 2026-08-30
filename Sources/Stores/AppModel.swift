@@ -51,6 +51,7 @@ final class AppModel {
     private static let codexCLIModelKey = "codexCLIModel"
     private static let codexCLIEffortKey = "codexCLIEffort"
     private static let codexCLIVerbosityKey = "codexCLIVerbosity"
+    private static let codexCLIFastModeEnabledKey = "codexCLIFastModeEnabled"
     private static let showOnlyFinalAssistantMessagesKey = "showOnlyFinalAssistantMessages"
     private static let autoLiveSpeakNewSessionsKey = "autoLiveSpeakNewSessions"
     static let defaultKeychainService = "me.malob.agentsaloud"
@@ -429,6 +430,16 @@ final class AppModel {
         }
     }
 
+    var codexCLIFastModeEnabled: Bool {
+        didSet {
+            guard oldValue != codexCLIFastModeEnabled else { return }
+            userDefaults.set(codexCLIFastModeEnabled, forKey: Self.codexCLIFastModeEnabledKey)
+            if speechTextOptimizationMode == .codexCLI {
+                applySpeechTextProcessor()
+            }
+        }
+    }
+
     // Whether to filter out intermediate (tool-use / non-final-phase)
     // assistant messages from the transcript view. Default FALSE — the
     // full stream (all assistant turns, cap
@@ -546,7 +557,7 @@ final class AppModel {
         keychain: KeychainStorage = KeychainStorage(service: AppModel.defaultKeychainService),
         // Tests can inject an explicit processor to control latency /
         // behavior. nil = derive from the persisted setting at init
-        // (passthrough by default, FoundationModel when enabled).
+        // (passthrough when the rewriter setting is off).
         speechTextProcessor: (any SpeechTextProcessor)? = nil
     ) {
         self.storageService = storageService
@@ -636,32 +647,39 @@ final class AppModel {
             claudeCLIEffort = .medium
         }
 
-        // Codex CLI prefs. Same fall-through behavior as the Claude
-        // counterparts. Defaults match the eval-derived "what we'd
-        // ship if this were the only backend" choices: gpt-5.5 for
-        // reliability, low effort (matches Claude finding), medium
-        // verbosity (a little connective tissue makes the rewrite
-        // flow better as listened audio).
-        if let modelRaw = userDefaults.string(forKey: Self.codexCLIModelKey),
-           let model = CodexCLIModel(rawValue: modelRaw) {
+        // Codex CLI prefs. Spark was retired after its separate usage
+        // cap caused repeated silent passthroughs. Persist its one-way
+        // migration so a later launch cannot re-interpret the stale
+        // raw value differently.
+        let codexModelRaw = userDefaults.string(forKey: Self.codexCLIModelKey)
+        if let codexModelRaw,
+           let model = CodexCLIModel(rawValue: codexModelRaw) {
             codexCLIModel = model
         } else {
-            codexCLIModel = .gpt55
+            codexCLIModel = .defaultValue
+            if codexModelRaw == CodexCLIModel.retiredSparkRawValue {
+                userDefaults.set(
+                    CodexCLIModel.defaultValue.rawValue,
+                    forKey: Self.codexCLIModelKey
+                )
+            }
         }
 
         if let effortRaw = userDefaults.string(forKey: Self.codexCLIEffortKey),
            let effort = CodexCLIEffort(rawValue: effortRaw) {
             codexCLIEffort = effort
         } else {
-            codexCLIEffort = .low
+            codexCLIEffort = .defaultValue
         }
 
         if let verbosityRaw = userDefaults.string(forKey: Self.codexCLIVerbosityKey),
            let verbosity = CodexCLIVerbosity(rawValue: verbosityRaw) {
             codexCLIVerbosity = verbosity
         } else {
-            codexCLIVerbosity = .medium
+            codexCLIVerbosity = .defaultValue
         }
+
+        codexCLIFastModeEnabled = userDefaults.bool(forKey: Self.codexCLIFastModeEnabledKey)
 
         speechController.backend = preferredSpeechBackend
 
@@ -726,7 +744,8 @@ final class AppModel {
             speechTextProcessor = CodexCLISpeechProcessor(
                 model: codexCLIModel.cliArgument,
                 effort: codexCLIEffort.cliArgument,
-                verbosity: codexCLIVerbosity.cliArgument
+                verbosity: codexCLIVerbosity.cliArgument,
+                useFastTier: codexCLIFastModeEnabled
             )
         }
         // Forward the selection into SpeechController so its rewriter

@@ -133,10 +133,11 @@ struct ClaudeCLISpeechEvalTests {
 
     // A compact, realistic assistant message that exercises everything
     // TTS-hostile in one input: heading, table, code block with
-    // identifiers, URL, absolute file path, bullet list, numbered
-    // list, inline code + filename-with-extension references. If a
-    // model handles this well across the board, narrower real inputs
-    // should be fine.
+    // declarations and long identifiers, labeled and bare URLs, an
+    // absolute path, angle brackets, bullet and numbered lists,
+    // filename-with-extension references, strong negation, and verbatim
+    // draft/quote passages. If a model handles this well across the
+    // board, narrower real inputs should be fine.
     private static let representativeInput = """
     # Benchmark comparison
 
@@ -148,9 +149,11 @@ struct ClaudeCLISpeechEvalTests {
     | Medium-v2  | 120ms   | 84%      |
     | Large-v2   | 310ms   | 91%      |
 
-    The Medium model is the sweet spot for most workloads. Full benchmark \
-    methodology is documented at https://example.com/benchmarks/methodology \
-    and the raw data lives in /Users/malo/Code/project/data/benchmarks.csv.
+    The Medium model is the sweet spot for most workloads. The \
+    [latency notes](https://example.com/benchmarks/latency?model=medium#results) \
+    explain why. Full benchmark methodology is documented at \
+    https://example.com/benchmarks/methodology and the raw data lives in \
+    /Users/malo/Code/project/data/benchmarks.csv.
 
     To switch between models, update the `ModelKind` enum in \
     `Sources/Services/ModelSelector.swift`:
@@ -158,6 +161,8 @@ struct ClaudeCLISpeechEvalTests {
     ```swift
     enum ModelKind {
         case small, medium, large
+        let processedTranscriptMessageBuffer: Array<String>
+        let MAX_RETRY_COUNT = 3
         var maxTokens: Int {
             switch self {
             case .small: return 1024
@@ -167,6 +172,10 @@ struct ClaudeCLISpeechEvalTests {
         }
     }
     ```
+
+    If `retryCount < MAX_RETRY_COUNT`, enqueue one \
+    `<task-notification priority="high">` carrying an `Array<String>` and the \
+    external identifier `user-id-token`.
 
     A few things to consider when picking:
 
@@ -179,6 +188,16 @@ struct ClaudeCLISpeechEvalTests {
     1. Update the `ModelKind` default in `AppConfig.swift`.
     2. Regenerate the fixtures with `./script/regenerate-fixtures.sh`.
     3. Run `swift test` and verify all suites pass.
+
+    The rollout is **not approved**: three of twelve checks failed, and the \
+    retry budget is _at most two_. Do not announce success yet.
+
+    Proposed message:
+
+    > Hi Alexander — I can meet Tuesday at 2:30 p.m., but not Wednesday.
+    > Please reply by noon.
+
+    The reviewer said exactly: "Ship the parser, not the cache."
 
     Let me know which you want to go with.
     """

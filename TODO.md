@@ -4,6 +4,14 @@ This is a lightweight holding pen for non-urgent issues that are real enough to 
 
 ## Known Bugs
 
+- **Rewriter failures silently fall back to source text.** A failed CLI call
+  can therefore make TTS read raw Markdown/URLs with no user-visible explanation.
+  Add an explicit rewrite outcome and a non-disruptive failure indicator; do
+  not infer failure from unchanged text, since already-speech-ready input can
+  validly remain unchanged. Distinguish failure, intentional bypass, and user
+  cancellation. Parked, not implemented in the optimization checkpoint. See
+  [the rewriter handoff](docs/rewriter-optimization.md#known-limits-and-resuming-work).
+
 - Toolbar chrome can remain transparent after hiding and showing the sidebar.
   - Repro: select a session, hide the sidebar from the toolbar, then show it again.
   - Expected: reopened sidebar state restores the original unified toolbar material and separator.
@@ -13,6 +21,23 @@ This is a lightweight holding pen for non-urgent issues that are real enough to 
 ## Later Ideas
 
 - Revisit the sidebar toolbar issue only if it becomes more noticeable or if a broader AppKit/window-chrome pass happens anyway.
+
+- **Codex App Server / replacement-instruction optimization — parked
+  2026-08-30.** Keep the app on exec JSON for now. The persistent prototype is
+  implemented and tested but not UI-wired; the benchmark showed a dramatically
+  smaller prompt, not a reliable completed-output speedup. Before resuming,
+  recheck the installed CLI schema, harden action/identifier preservation, and
+  repeat the fixtures with multiple samples and separately measured pre-turn
+  overhead. Do not add progressive TTS or switch to an API-key backend as part
+  of that experiment. Start with [docs/rewriter-optimization.md](docs/rewriter-optimization.md).
+
+- **Conservative local fast path for speech-ready text.** Before invoking a
+  model, consider bypassing the rewriter only when a message is provably
+  already natural speech. A later version could add a very small allowlist of
+  deterministic Markdown cleanup, but URLs, tables, code, nested structure,
+  and any ambiguity should continue through the model. Any local transform
+  must pass the strict speech fixture, preserve every detail, and never grow
+  into broad regex-based rewriting that silently changes meaning.
 
 - **Keyboard accept/dismiss for the Live Speak toast.** Deliberately mouse-only in v1:
   Enter/Escape would require the panel to become key, stealing keyboard focus from the

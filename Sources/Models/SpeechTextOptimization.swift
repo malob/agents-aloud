@@ -10,9 +10,8 @@ import Foundation
 //               (Sonnet, --effort medium). Needs `claude` CLI
 //               installed and authenticated.
 // `codexCLI`  = shell out to `codex exec`; comparable quality to
-//               Claude on the same task, with the gpt-5.3-codex-spark
-//               model being meaningfully faster for ChatGPT Pro
-//               accounts. Needs `codex` CLI installed and authenticated.
+//               Claude on the same task at the evaluated Luna default.
+//               Needs `codex` CLI installed and authenticated.
 //
 // Apple's on-device FoundationModels framework was previously offered
 // as a `.foundationModel` option here, but the ~3B model couldn't
