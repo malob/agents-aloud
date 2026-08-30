@@ -146,14 +146,14 @@ actor CodexStorageService {
         )
     }
 
-    // Fallback when title is empty in the DB (very fresh sessions
-    // before Codex generates one). Use the first user message or
-    // the project basename, mirroring CodexTranscriptParser's
-    // own deriveTitle.
+    // `name` is Codex's display name; `title` can remain the first
+    // prompt after a rename. Unnamed sessions still need a useful label.
     private nonisolated static func deriveTitle(row: CodexThreadDatabase.Row) -> String {
-        let trimmedTitle = row.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedTitle.isEmpty {
-            return trimmedTitle.count > 80 ? String(trimmedTitle.prefix(80)) + "…" : trimmedTitle
+        for candidate in [row.name, row.title] {
+            let trimmedTitle = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedTitle.isEmpty {
+                return trimmedTitle.count > 80 ? String(trimmedTitle.prefix(80)) + "…" : trimmedTitle
+            }
         }
         let trimmedPrompt = row.firstUserMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedPrompt.isEmpty {

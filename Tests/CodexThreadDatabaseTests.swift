@@ -19,6 +19,106 @@ struct CodexThreadDatabaseTests {
         #expect(rows.map(\.id) == ["normal"])
     }
 
+    @Test
+    func loadSessionsUsesCodexNameInsteadOfFirstPromptTitle() async throws {
+        let temporaryRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-CodexTitleTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporaryRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporaryRoot) }
+
+        let dbURL = temporaryRoot.appendingPathComponent("state_5.sqlite", isDirectory: false)
+        let writer = try openCodexStateDatabase(at: dbURL)
+        defer { sqlite3_close_v2(writer) }
+        try populateCodexStateDatabase(writer)
+
+        // The reported session has a short name, while title still carries
+        // the long first prompt. Neither title nor the rollout was renamed.
+        let firstPrompt = "So I noticed recently while using this app, I don't know if it's as a result of some changes we made recently for other things that the rewriting doesn't seem to be doing its job anymore."
+        try exec("""
+            UPDATE threads SET name = 'Debug speech rewriting',
+                title = \(sqlLiteral(firstPrompt)), first_user_message = \(sqlLiteral(firstPrompt))
+            WHERE id = 'normal';
+            """, db: writer)
+
+        let row = try #require(CodexThreadDatabase(path: dbURL).loadThreads().first)
+        #expect(row.name == "Debug speech rewriting")
+        #expect(row.title == firstPrompt)
+
+        let sessions = try await makeCodexStorageService(databaseURL: dbURL).loadSessions(minimumCount: 0)
+        let session = try #require(sessions.first)
+        #expect(session.summary == "Debug speech rewriting")
+        #expect(session.firstPrompt == firstPrompt)
+    }
+
+    @Test
+    func loadSessionsTrimsNamesAndPreservesTitleFallbacks() async throws {
+        let temporaryRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-CodexTitleTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporaryRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporaryRoot) }
+
+        let dbURL = temporaryRoot.appendingPathComponent("state_5.sqlite", isDirectory: false)
+        let writer = try openCodexStateDatabase(at: dbURL)
+        defer { sqlite3_close_v2(writer) }
+        try populateCodexStateDatabase(writer)
+        let service = makeCodexStorageService(databaseURL: dbURL)
+        let cases: [(name: String?, title: String, prompt: String, expected: String)] = [
+            (" \nDebug speech rewriting\t ", "First prompt preview", "First prompt", "Debug speech rewriting"),
+            (nil, " \nExisting title\t ", "First prompt", "Existing title"),
+            ("", "Existing title", "First prompt", "Existing title"),
+            (" \n\t ", "Existing title", "First prompt", "Existing title"),
+            (nil, " \n\t ", "  First prompt line\nSecond line", "First prompt line"),
+            (nil, "", " \n\t ", "Session in project")
+        ]
+
+        for testCase in cases {
+            try exec("""
+                UPDATE threads SET name = \(sqlLiteral(testCase.name)),
+                    title = \(sqlLiteral(testCase.title)), first_user_message = \(sqlLiteral(testCase.prompt))
+                WHERE id = 'normal';
+                """, db: writer)
+            let sessions = try await service.loadSessions(minimumCount: 0)
+            #expect(sessions.first?.summary == testCase.expected)
+        }
+    }
+
+    @Test
+    func loadSessionsPicksUpNameOnlyRenameStillInWAL() async throws {
+        let temporaryRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-CodexTitleTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporaryRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporaryRoot) }
+
+        let dbURL = temporaryRoot.appendingPathComponent("state_5.sqlite", isDirectory: false)
+        let writer = try openCodexStateDatabase(at: dbURL)
+        defer { sqlite3_close_v2(writer) }
+        try populateCodexStateDatabase(writer)
+        try exec("""
+            UPDATE threads SET name = 'Before rename' WHERE id = 'normal';
+            PRAGMA wal_checkpoint(TRUNCATE);
+            """, db: writer)
+        let checkpointedBytes = try Data(contentsOf: dbURL)
+        let service = makeCodexStorageService(databaseURL: dbURL)
+        let beforeSessions = try await service.loadSessions(minimumCount: 0)
+        let before = try #require(beforeSessions.first)
+        #expect(before.summary == "Before rename")
+
+        try exec("UPDATE threads SET name = 'After rename' WHERE id = 'normal';", db: writer)
+        // The main file remains stale: only a WAL-aware snapshot can see
+        // this rename. No activity timestamp or rollout change is involved.
+        #expect(try Data(contentsOf: dbURL) == checkpointedBytes)
+        let walURL = URL(fileURLWithPath: dbURL.path + "-wal")
+        #expect(try Data(contentsOf: walURL).count > 32)
+
+        let afterSessions = try await service.loadSessions(minimumCount: 0)
+        let after = try #require(afterSessions.first)
+        #expect(after.summary == "After rename")
+        #expect(after.id == before.id)
+        #expect(after.modifiedAt == before.modifiedAt)
+        #expect(after.firstPrompt == before.firstPrompt)
+        #expect(after.transcriptURL == before.transcriptURL)
+    }
+
     // Codex v149 relocated state_5.sqlite into a `sqlite/`
     // subdirectory; the old top-level path lingers and goes stale.
     // Prefer the relocated DB when it exists, else the legacy path.
@@ -128,6 +228,20 @@ private func makeCodexStateDatabase(at url: URL) throws {
     try populateCodexStateDatabase(db)
 }
 
+private func makeCodexStorageService(databaseURL: URL) -> CodexStorageService {
+    let missingRoot = databaseURL.deletingLastPathComponent().appendingPathComponent("missing-sessions")
+    return CodexStorageService(
+        sessionsRoot: missingRoot,
+        archivedSessionsRoot: missingRoot,
+        threadDatabase: CodexThreadDatabase(path: databaseURL)
+    )
+}
+
+private func sqlLiteral(_ value: String?) -> String {
+    guard let value else { return "NULL" }
+    return "'\(value.replacingOccurrences(of: "'", with: "''"))'"
+}
+
 private func openCodexStateDatabase(at url: URL) throws -> OpaquePointer {
     var db: OpaquePointer?
     let openResult = sqlite3_open(url.path, &db)
@@ -144,12 +258,13 @@ private func populateCodexStateDatabase(_ db: OpaquePointer) throws {
         PRAGMA journal_mode=WAL;
 
         CREATE TABLE _sqlx_migrations (version INTEGER NOT NULL PRIMARY KEY);
-        INSERT INTO _sqlx_migrations (version) VALUES (22);
+        INSERT INTO _sqlx_migrations (version) VALUES (51);
 
         CREATE TABLE threads (
             id TEXT PRIMARY KEY,
             rollout_path TEXT NOT NULL,
             cwd TEXT NOT NULL,
+            name TEXT,
             title TEXT NOT NULL,
             first_user_message TEXT NOT NULL,
             updated_at INTEGER NOT NULL,

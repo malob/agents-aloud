@@ -104,7 +104,7 @@ private enum TestDatabaseError: Error {
 // Minimal Codex state DB containing ordinary threads, so a test can
 // make the Codex source produce sidebar sessions without any rollout
 // JSONL on disk. Schema mirrors the fixture in
-// CodexThreadDatabaseTests (migration 22).
+// CodexThreadDatabaseTests (current schema, migration 51).
 private func makeCodexStateDatabase(
     at url: URL,
     threads: [(id: String, updatedAt: Date)]
@@ -125,6 +125,7 @@ private func makeCodexStateDatabase(
             '/tmp/project',
             'Codex thread \(thread.id)',
             'Build the thing',
+            'Build the thing',
             \(updatedSeconds),
             \(updatedSeconds * 1000),
             0,
@@ -136,12 +137,13 @@ private func makeCodexStateDatabase(
     }
     let sql = """
     CREATE TABLE _sqlx_migrations (version INTEGER NOT NULL PRIMARY KEY);
-    INSERT INTO _sqlx_migrations (version) VALUES (22);
+    INSERT INTO _sqlx_migrations (version) VALUES (51);
 
     CREATE TABLE threads (
         id TEXT PRIMARY KEY,
         rollout_path TEXT NOT NULL,
         cwd TEXT NOT NULL,
+        name TEXT,
         title TEXT NOT NULL,
         first_user_message TEXT NOT NULL,
         updated_at INTEGER NOT NULL,
@@ -153,7 +155,7 @@ private func makeCodexStateDatabase(
     );
 
     INSERT INTO threads (
-        id, rollout_path, cwd, title, first_user_message,
+        id, rollout_path, cwd, name, title, first_user_message,
         updated_at, updated_at_ms, archived, agent_nickname, agent_role, source
     ) VALUES \(rows.joined(separator: ",\n"));
     """

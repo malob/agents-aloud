@@ -2,7 +2,7 @@
 
 macOS SwiftUI app that reads agent transcripts aloud. Surfaces a
 unified sidebar of recent Claude Code (`~/.claude/projects/`) and
-Codex (`~/.codex/sessions/`, indexed via `~/.codex/sqlite/state_5.sqlite`)
+Codex (`~/.codex/sessions/`, indexed via the freshest `state_5.sqlite` under `~/.codex/`)
 sessions, renders the selected session as a chat-style transcript
 view, and speaks assistant messages through one of two TTS backends
 (macOS system `say`, or ElevenLabs streaming). An optional rewriter
@@ -26,7 +26,7 @@ Sources/
 │   ├── ClaudeStorageService      actor; summarizes live sessions' JSONL (walk fallback), mtime/size-cached
 │   ├── ClaudeTranscriptParser    nonisolated; Claude JSONL → TranscriptMessage[]
 │   ├── CodexStorageService       actor; reads ~/.codex/sessions/, mtime-cached
-│   ├── CodexThreadDatabase       SQLite reader over ~/.codex/sqlite/state_5.sqlite (session index; legacy ~/.codex/state_5.sqlite fallback)
+│   ├── CodexThreadDatabase       SQLite session index reader; freshest root/sqlite state_5.sqlite under ~/.codex/
 │   ├── CodexTranscriptParser     nonisolated; Codex rollout JSONL → TranscriptMessage[]
 │   ├── TranscriptFileWatcher     DispatchSource on the selected file + retry on ENOENT
 │   ├── SpeechController          @Observable; queue + routing across drivers
@@ -46,6 +46,13 @@ Sources/
 ```
 
 ## Load-bearing decisions (don't re-derive these)
+
+- **Support the latest upstream apps, not old versions.** Agents Aloud
+  tracks current Codex and Claude Code releases and their storage formats.
+  Users are expected to keep both the source apps and Agents Aloud updated.
+  Don't add schema detection, version branches, or compatibility layers just
+  to support outdated app versions. Protecting source data remains mandatory:
+  integrations read it without modifying or migrating the upstream stores.
 
 - **Codex speech rewriting uses per-message `exec --json`, not App Server.**
   New preferences default to GPT-5.6 Luna / low reasoning / low verbosity /
@@ -84,9 +91,16 @@ Sources/
 
 - **Codex sessions are indexed via SQLite, snapshotted before every
   read.** The `threads` table is the authoritative session list;
-  titles and archive state live ONLY there (the rollout JSONL has no
+  display names and archive state are read there (the rollout JSONL has no
   title field), so we can't fall back to walking the filesystem for
-  sidebar parity with `codex` itself. **The DB path is version-
+  sidebar parity with `codex` itself. **Display names come from `threads.name`,
+  not `threads.title`.** Verified 2026-08-30: `name` held "Debug speech
+  rewriting" while `title` still held the full initial prompt. The query
+  requires `name` (added by migration 41); no legacy-schema detection.
+  Blank names fall back to `title`, then the first prompt, then the project
+  basename. Each poll reloads names even when transcript/activity timestamps
+  are unchanged; title and WAL-rename regressions live in
+  `CodexThreadDatabaseTests`. **The DB path is version-
   dependent and has moved BOTH ways**: Codex.app v149 relocated it from
   `~/.codex/state_5.sqlite` to `~/.codex/sqlite/state_5.sqlite` (2026-06),
   then a later release moved it BACK to `~/.codex/state_5.sqlite`

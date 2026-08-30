@@ -65,6 +65,10 @@ every message off the screen.
 - Xcode 26+ to build (provides the Swift 6 toolchain, the macOS 26 SDK, and
   `actool`).
 
+Keep Claude Code, Codex, and Agents Aloud up to date. Agents Aloud targets the
+latest versions of the source apps and their local storage formats; older
+versions are not supported. It never modifies or migrates their session data.
+
 ## Build & run
 
 ```sh

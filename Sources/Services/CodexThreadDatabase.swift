@@ -8,16 +8,14 @@ import SQLite3
 //
 // Why we use this directly instead of walking ~/.codex/sessions/
 // and parsing each rollout JSONL: a single SELECT query gets us
-// every field the sidebar needs (id, rollout_path, cwd, title,
+// every field the sidebar needs (id, rollout_path, cwd, name, title,
 // first user message, mtime), already filtered for archived runs
 // and sub-agent rollouts. The walk-and-parse approach reads each
 // file just to extract metadata that already lives in this DB.
 //
-// Schema reference: codex-rs/state in the openai/codex repo. The
-// table was introduced as part of the original session-state
-// migration set (around v17-22 in `_sqlx_migrations`); we depend on
-// columns added by migration 22 ("threads agent path") at the
-// latest, so we treat 22 as our minimum supported version.
+// We target current Codex, not older database schemas. Display names
+// live in `threads.name` (migration 41, "threads name"); `title` can
+// still contain the first prompt even after Codex names the session.
 //
 // On macOS this uses libsqlite3, the system C library shipped with
 // the OS at /usr/lib/libsqlite3.dylib, exposed to Swift via the
@@ -40,18 +38,15 @@ import SQLite3
 final class CodexThreadDatabase: Sendable {
     private static let logger = Logger(subsystem: "me.malob.agentsaloud", category: "CodexThreadDatabase")
 
-    // Lower bound on `_sqlx_migrations.version` we know works.
-    // Migration 22 ("threads agent path") was the last addition we
-    // explicitly depend on (the agent_nickname/agent_role/has_user_event
-    // columns are older still). Newer schemas should be forward-
-    // compatible because we never SELECT * — just the fixed column
-    // list below.
-    private static let minimumKnownMigration: Int64 = 22
+    // Earliest migration containing the columns this query requires;
+    // this is a schema sanity check, not an older-version support promise.
+    private static let minimumKnownMigration: Int64 = 41
 
     struct Row {
         let id: String
         let rolloutPath: String
         let cwd: String
+        let name: String
         let title: String
         let firstUserMessage: String
         let updatedAt: Date
@@ -224,6 +219,7 @@ final class CodexThreadDatabase: Sendable {
         SELECT id,
                rollout_path,
                cwd,
+               COALESCE(name, ''),
                COALESCE(title, ''),
                COALESCE(first_user_message, ''),
                COALESCE(updated_at_ms, updated_at * 1000) AS updated_ms
@@ -255,13 +251,15 @@ final class CodexThreadDatabase: Sendable {
                 let id = readText(stmt: stmt, column: 0)
                 let rolloutPath = readText(stmt: stmt, column: 1)
                 let cwd = readText(stmt: stmt, column: 2)
-                let title = readText(stmt: stmt, column: 3)
-                let firstUserMessage = readText(stmt: stmt, column: 4)
-                let updatedMs = sqlite3_column_int64(stmt, 5)
+                let name = readText(stmt: stmt, column: 3)
+                let title = readText(stmt: stmt, column: 4)
+                let firstUserMessage = readText(stmt: stmt, column: 5)
+                let updatedMs = sqlite3_column_int64(stmt, 6)
                 rows.append(Row(
                     id: id,
                     rolloutPath: rolloutPath,
                     cwd: cwd,
+                    name: name,
                     title: title,
                     firstUserMessage: firstUserMessage,
                     updatedAt: Date(timeIntervalSince1970: Double(updatedMs) / 1000)
@@ -294,10 +292,9 @@ final class CodexThreadDatabase: Sendable {
         if latest < Self.minimumKnownMigration {
             throw DBError.schemaUnsupported(latestMigration: latest)
         }
-        // Forward-compat: never reject newer schemas. Our SELECT only
-        // touches columns that have been stable since migration 22.
-        // If that ever changes, the SELECT itself will fail and we'll
-        // fall back to the filesystem walk.
+        // Don't reject newer migrations just because unrelated columns
+        // changed. The SELECT still requires the current column names;
+        // a breaking change takes the normal storage-error fallback.
     }
 
     private func readText(stmt: OpaquePointer, column: Int32) -> String {
