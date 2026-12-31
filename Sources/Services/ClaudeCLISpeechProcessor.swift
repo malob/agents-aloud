@@ -36,6 +36,7 @@ import Synchronization
 //     command claude --print \
 //       --model sonnet \
 //       --no-session-persistence \
+//       --safe-mode \
 //       --tools "" \
 //       --disable-slash-commands \
 //       --strict-mcp-config \
@@ -46,11 +47,16 @@ import Synchronization
 // - `CLAUDECODE=''`: unsets "already inside Claude Code" guard
 // - `TTS_SUBPROCESS=1`: short-circuits user's own TTS stop-hook so it
 //   doesn't recurse if they have one installed
-// - `--no-session-persistence`: suppresses full message-history JSONL
-//   writing. A small ai-title-only JSONL (~120 bytes) still gets
-//   written per call. The sidebar filter in ClaudeTranscriptParser
-//   drops those so they don't show up as phantom sessions; the
-//   files themselves accumulate harmlessly on disk.
+// - `--no-session-persistence`: nothing is written under
+//   ~/.claude/projects. (Older CLIs still left a title-only JSONL per
+//   call, which ClaudeTranscriptParser filters out of the sidebar.)
+// - `--safe-mode`: skips the user's CLAUDE.md, hooks and plugins.
+//   Without it every rewrite carried their global instructions as if they
+//   applied to the text, and ran their hooks. It more than halves the
+//   fixed input (1,682 to 707 tokens on one setup, CLI 2.1.358) and is the
+//   leanest mode that still signs in with a Claude subscription: `--bare`
+//   accepts only an API key. `--setting-sources ""` is as lean but would
+//   also skip settings that configure sign-in.
 // - `--tools ""`: no built-in tools (saves init time)
 // - `--disable-slash-commands`: no skills scan
 // - `--strict-mcp-config` (without any `--mcp-config`): no MCP servers
@@ -62,16 +68,10 @@ import Synchronization
 //   rewrites. Reusing the same UUID to collapse to a single session
 //   file doesn't work empirically — Claude's session-management
 //   layer enforces uniqueness even under --no-session-persistence.
-//   The "solve the artifact proliferation" problem has to be done
-//   differently (a disk sweep on launch is the next option if it
-//   ever matters enough).
 //
 // Caveats:
 // - Requires the user to have `claude` CLI installed and authenticated
 //   via OAuth. If not, every call falls back to passthrough.
-// - Global ~/.claude/CLAUDE.md still loads. --bare would skip it but
-//   requires ANTHROPIC_API_KEY. A future opt-in setting could expose
-//   `--bare` with a user-provided API key.
 final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     private static let logger = Logger(subsystem: "me.malob.agentsaloud", category: "ClaudeCLISpeechProcessor")
 
@@ -230,6 +230,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             "--print",
             "--model", model,
             "--no-session-persistence",
+            "--safe-mode",
             "--tools", "",
             "--disable-slash-commands",
             "--strict-mcp-config",

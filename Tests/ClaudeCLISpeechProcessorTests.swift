@@ -137,6 +137,20 @@ struct ClaudeCLISpeechProcessorTests {
         #expect(rewrite.failure != nil)
     }
 
+    @Test
+    func personalConfigurationStaysOutOfRewrites() async throws {
+        try await withFakeCLI("cat > /dev/null; printf '%s\\n' \"$@\"") { scriptURL in
+            let arguments = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL })
+                .process(text: "source")
+                .components(separatedBy: "\n")
+            for flag in ["--safe-mode", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"] {
+                #expect(arguments.contains(flag))
+            }
+            // Would need an API key instead of the user's subscription.
+            #expect(!arguments.contains("--bare"))
+        }
+    }
+
     // MARK: - Children that misbehave
 
     private func withFakeCLI(
