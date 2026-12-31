@@ -212,6 +212,10 @@ final class CodexThreadDatabase: Sendable {
         //   - agent_nickname / agent_role columns (legacy guardian rows)
         //   - source as JSON object: `{"subagent":{"other":"guardian"}}`
         //   - source as JSON object: `{"subagent":"memory_consolidation"}`
+        // `exec` threads are non-interactive `codex exec` runs, the Codex
+        // counterpart of the `claude -p` runs the Claude registry reader
+        // hides: scripts and other agents start them, and Live Speak would
+        // read them out as if they were conversations.
         // The CASE / json_valid guard keeps plain-string sources like
         // `vscode` (not valid JSON) from short-circuiting the predicate.
         // Don't drop any of these — see CodexThreadDatabaseTests.
@@ -227,6 +231,7 @@ final class CodexThreadDatabase: Sendable {
         WHERE archived = 0
           AND agent_nickname IS NULL
           AND agent_role IS NULL
+          AND source <> 'exec'
           AND CASE
                 WHEN json_valid(source) THEN json_extract(source, '$.subagent') IS NULL
                 ELSE 1

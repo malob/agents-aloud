@@ -17,6 +17,7 @@ struct ClaudeSessionRegistryTests {
         entrypoint: String,
         name: String? = nil,
         nameSource: String? = nil,
+        hostSessionID: String? = nil,
         status: String? = nil
     ) throws {
         var fields = [
@@ -29,6 +30,7 @@ struct ClaudeSessionRegistryTests {
         ]
         if let name { fields.append("\"name\":\"\(name)\"") }
         if let nameSource { fields.append("\"nameSource\":\"\(nameSource)\"") }
+        if let hostSessionID { fields.append("\"hostSessionId\":\"\(hostSessionID)\"") }
         if let status { fields.append("\"status\":\"\(status)\"") }
         let json = "{\(fields.joined(separator: ","))}"
         // Keyed by sessionID, not pid: several fixtures share this test
@@ -80,8 +82,10 @@ struct ClaudeSessionRegistryTests {
 
         let alivePID = ProcessInfo.processInfo.processIdentifier
         try writeEntry(in: directory, pid: alivePID, sessionID: "terminal", entrypoint: "cli", name: "Named one", status: "busy")
-        // Desktop entries carry neither name nor status.
-        try writeEntry(in: directory, pid: alivePID, sessionID: "desktop", entrypoint: "claude-desktop")
+        try writeEntry(in: directory, pid: alivePID, sessionID: "desktop", entrypoint: "claude-desktop", hostSessionID: "local_1")
+        // `claude -p` run by a tool inside a desktop session inherits its
+        // entrypoint but isn't hosted by the app.
+        try writeEntry(in: directory, pid: alivePID, sessionID: "headless-child", entrypoint: "claude-desktop", status: "busy")
         try writeEntry(in: directory, pid: alivePID, sessionID: "rewriter", entrypoint: "sdk-cli")
         try writeEntry(in: directory, pid: try deadPID(), sessionID: "crashed", entrypoint: "cli")
 

@@ -306,6 +306,19 @@ private func populateCodexStateDatabase(_ db: OpaquePointer) throws {
                 '{"subagent":"memory_consolidation"}'
             ),
             (
+                'exec-run',
+                '/tmp/exec-run.jsonl',
+                '/tmp/project',
+                'Scripted review',
+                'Review this diff',
+                4000,
+                4000000,
+                0,
+                NULL,
+                NULL,
+                'exec'
+            ),
+            (
                 'normal',
                 '/tmp/normal.jsonl',
                 '/tmp/project',

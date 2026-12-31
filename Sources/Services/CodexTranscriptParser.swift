@@ -103,11 +103,14 @@ final class CodexTranscriptParser {
                        (p["agent_role"] as? String) != nil {
                         isSubagent = true
                     }
-                    // `source` can be a string OR an object with a
-                    // `subagent` key — both indicate a non-user-driven
-                    // session we want hidden from the sidebar.
+                    // `source` can be an object with a `subagent` key, or
+                    // the string "exec" for a `codex exec` run. Neither is
+                    // user-driven, so both stay out of the sidebar.
                     if let source = p["source"] as? [String: Any],
                        source["subagent"] != nil {
+                        isSubagent = true
+                    }
+                    if p["source"] as? String == "exec" {
                         isSubagent = true
                     }
                 }

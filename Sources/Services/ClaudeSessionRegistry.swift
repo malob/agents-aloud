@@ -8,7 +8,7 @@ import OSLog
 // on clean exit. This is the same data `claude agents --json` prints,
 // read directly so the sidebar gets it without spawning a subprocess.
 //
-// Three hard-won facts about the registry (verified empirically
+// Hard-won facts about the registry (verified empirically
 // against claude CLI 2.1.17x, 2026-06):
 //
 // - `entrypoint` is the field that separates real conversations from
@@ -19,14 +19,20 @@ import OSLog
 //   so without the sdk-cli exclusion the sidebar would flash a
 //   phantom session on every rewrite.
 //
+// - `entrypoint` is inherited through the environment, so a headless
+//   `claude -p` started from inside a desktop-app session also claims
+//   "claude-desktop". The desktop app stamps the sessions it hosts with
+//   `hostSessionId`, and those children lack it. (An inherited "cli"
+//   doesn't leak: such runs still register as "sdk-cli". Checked against
+//   CLI 2.1.358, 2026-12.)
+//
 // - Files can outlive crashed processes (cleanup is on clean exit
 //   only), so every entry is validated with kill(pid, 0) before use.
 //   `procStart` exists as a PID-reuse guard; at macOS PID-recycling
 //   rates the kill check alone is adequate for a sidebar.
 //
-// - Terminal /name lands in `name`; desktop-app names do NOT (the
-//   desktop entry simply has no name field). Callers should fall
-//   back to transcript-derived titles.
+// - Terminal /name and desktop-app titles both land in `name`.
+//   Unnamed sessions fall back to transcript-derived titles.
 //
 // - Since CLI 2.1.19x (2026-07) every session gets an auto-derived
 //   slug name ("malos-23", "claude-code-voice-d2") tagged
@@ -81,7 +87,8 @@ struct ClaudeSessionRegistry: Sendable {
             }
 
             guard let entrypoint = entry.entrypoint,
-                  Self.conversationEntrypoints.contains(entrypoint) else {
+                  Self.conversationEntrypoints.contains(entrypoint),
+                  entrypoint != "claude-desktop" || entry.hostSessionId != nil else {
                 continue
             }
 
@@ -122,6 +129,7 @@ struct ClaudeSessionRegistry: Sendable {
         let cwd: String
         let startedAt: Int64
         let entrypoint: String?
+        let hostSessionId: String?
         let name: String?
         let nameSource: String?
         let status: String?

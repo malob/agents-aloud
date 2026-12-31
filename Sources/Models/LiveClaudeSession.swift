@@ -17,9 +17,8 @@ struct LiveClaudeSession: Hashable {
     let pid: Int32
     let sessionID: String
     let cwd: String
-    // Terminal /name, when set. Desktop-app session names do NOT
-    // propagate into the registry (observed 2026-06), so nil here
-    // does not mean the session is unnamed everywhere.
+    // The user's or desktop app's title. nil when the registry only has
+    // an auto-derived slug.
     let name: String?
     let activity: Activity?
     let startedAt: Date
