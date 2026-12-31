@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import AgentsAloud
@@ -22,11 +23,15 @@ private final class EventRecorder {
 }
 
 @MainActor
-private func shellScriptDriver(_ script: String) -> SystemVoiceBackendDriver {
+private func shellScriptDriver(
+    _ script: String,
+    notificationCenter: NotificationCenter = NotificationCenter()
+) -> SystemVoiceBackendDriver {
     SystemVoiceBackendDriver(
         executableURL: URL(fileURLWithPath: "/bin/sh"),
         // Ignore the wpm — tests inspect lifecycle, not the wpm wiring.
-        argumentsForWordsPerMinute: { _ in ["-c", script] }
+        argumentsForWordsPerMinute: { _ in ["-c", script] },
+        notificationCenter: notificationCenter
     )
 }
 
@@ -207,5 +212,45 @@ struct SystemVoiceBackendDriverTests {
 
         driver.stop()
         try await Task.sleep(for: .milliseconds(200))
+    }
+
+    @Test
+    @MainActor
+    func doubleBracketsNeverReachTheSpeechCommand() async throws {
+        let spoken = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-spoken-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: spoken) }
+        let driver = shellScriptDriver("cat > '\(spoken.path)'")
+        let recorder = EventRecorder()
+        let req = request("See [[Project notes]] when [[ -f x ]] holds, not a[0].")
+
+        try driver.start(request: req, eventHandler: recorder.handler)
+        try await waitUntil { recorder.events.contains(.didFinish(req.playbackID)) }
+
+        #expect(
+            try String(contentsOf: spoken, encoding: .utf8)
+                == "See Project notes when  -f x  holds, not a[0]."
+        )
+    }
+
+    @Test
+    @MainActor
+    func quittingTheAppStopsSpeech() async throws {
+        let marker = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-quit-marker-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: marker) }
+        let notificationCenter = NotificationCenter()
+        let driver = shellScriptDriver(
+            "trap 'touch \(marker.path); exit 0' TERM; cat > /dev/null; while :; do sleep 0.05; done",
+            notificationCenter: notificationCenter
+        )
+
+        try driver.start(request: request(), eventHandler: { _ in })
+        try await Task.sleep(for: .milliseconds(150))
+        notificationCenter.post(name: NSApplication.willTerminateNotification, object: nil)
+
+        try await waitUntil(timeout: .seconds(3)) {
+            FileManager.default.fileExists(atPath: marker.path)
+        }
     }
 }

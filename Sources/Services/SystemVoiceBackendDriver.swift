@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import Synchronization
@@ -126,10 +127,21 @@ final class SystemVoiceBackendDriver: SpeechBackendDriver {
         executableURL: URL = URL(fileURLWithPath: "/usr/bin/say"),
         argumentsForWordsPerMinute: @escaping @MainActor (Int) -> [String] = { wpm in
             ["-r", String(wpm)]
-        }
+        },
+        notificationCenter: NotificationCenter = .default
     ) {
         self.executableURL = executableURL
         self.argumentsForWordsPerMinute = argumentsForWordsPerMinute
+
+        // `say` is a separate process: without this it reads on to the end of
+        // the message after the app has quit, with nothing left to stop it.
+        notificationCenter.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stop() }
+        }
     }
 
     var availableVoices: [SpeechVoiceOption] {
@@ -201,7 +213,7 @@ final class SystemVoiceBackendDriver: SpeechBackendDriver {
         do {
             try process.run()
             Self.configurePipeForNoSigPipe(inputPipe.fileHandleForWriting)
-            try job.write(request.text)
+            try job.write(Self.withoutEmbeddedCommands(request.text))
             emit(.didStart(request.playbackID))
         } catch {
             errorPipe.fileHandleForReading.readabilityHandler = nil
@@ -274,6 +286,14 @@ final class SystemVoiceBackendDriver: SpeechBackendDriver {
 
     private func emit(_ event: SpeechDriverEvent) {
         eventHandler?(event)
+    }
+
+    // `say` reads `[[…]]` as embedded speech commands and silently skips
+    // whatever is inside, which loses wiki links and shell conditionals.
+    nonisolated static func withoutEmbeddedCommands(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "[[", with: "")
+            .replacingOccurrences(of: "]]", with: "")
     }
 
     nonisolated private static func failureDescription(
