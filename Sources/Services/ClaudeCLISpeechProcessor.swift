@@ -75,24 +75,6 @@ import Synchronization
 final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     private static let logger = Logger(subsystem: "me.malob.agentsaloud", category: "ClaudeCLISpeechProcessor")
 
-    // Thread-safe Data accumulator for pipe-reader callbacks. macOS pipe
-    // buffers are only ~64KB; if we let the child's stdout or stderr fill
-    // without a concurrent drain, the child blocks on write and we never
-    // see it exit. `readabilityHandler` fires on a private DispatchQueue,
-    // not our actor, so the buffer has to be Sendable + thread-safe.
-    private final class StreamBuffer: Sendable {
-        private let data = Mutex(Data())
-
-        func append(_ newData: Data) {
-            guard !newData.isEmpty else { return }
-            data.withLock { $0.append(newData) }
-        }
-
-        func snapshot() -> Data {
-            data.withLock { $0 }
-        }
-    }
-
     // Holds a Process instance accessible from both the detached worker
     // Task (which blocks on waitUntilExit) and the cancellation handler
     // (which terminates the subprocess when the outer Task is
@@ -121,9 +103,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             // launcher that has already entered process.run() gets
             // SIGTERM'd here; one that hasn't yet started will see the
             // flag on its pre-launch check and skip.
-            if process.isRunning {
-                process.terminate()
-            }
+            ChildProcess.terminateThenKill(process)
         }
     }
 
@@ -265,23 +245,11 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
-        // Drain both pipes concurrently via readabilityHandler rather
-        // than readToEnd() after waitUntilExit(). macOS pipe buffers
-        // are only ~64KB; on a long run with unbounded stderr (auth
-        // warnings, deprecation notices) the buffer could fill and
-        // the child would block on write while we wait on exit.
-        let stdoutBuffer = StreamBuffer()
-        let stderrBuffer = StreamBuffer()
-        stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-            stdoutBuffer.append(handle.availableData)
-        }
-        stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            stderrBuffer.append(handle.availableData)
-        }
-
+        let standardOutput = ChildOutputCollector(stdoutPipe)
+        let standardError = ChildOutputCollector(stderrPipe)
         func detachReaders() {
-            stdoutPipe.fileHandleForReading.readabilityHandler = nil
-            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            standardOutput.stop()
+            standardError.stop()
         }
 
         // Pre-launch cancellation check. If the outer Task was cancelled
@@ -306,19 +274,20 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         // observed isRunning=false between the flag write and the
         // process.run() above. Catch that race here by terminating.
         if processBox.isCancelled {
-            process.terminate()
+            ChildProcess.terminateThenKill(process)
             detachReaders()
             return nil
         }
 
         // Write the input to stdin and close so the CLI gets EOF.
+        ChildProcess.throwInsteadOfSigPipe(stdinPipe.fileHandleForWriting)
         do {
             try stdinPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
             try stdinPipe.fileHandleForWriting.close()
         } catch {
             detachReaders()
             Self.logger.error("Failed to write to claude stdin: \(error.localizedDescription, privacy: .public)")
-            process.terminate()
+            ChildProcess.terminateThenKill(process)
             return nil
         }
 
@@ -327,36 +296,29 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             try? await Task.sleep(for: Self.subprocessTimeout)
             if process.isRunning {
                 Self.logger.error("claude CLI exceeded \(Self.subprocessTimeout) timeout; terminating")
-                process.terminate()
+                ChildProcess.terminateThenKill(process)
             }
         }
         defer { timeoutTask.cancel() }
 
         process.waitUntilExit()
 
-        // Stop the handlers and drain any bytes that arrived between
-        // the last callback and pipe EOF.
-        detachReaders()
-        if let residualOut = try? stdoutPipe.fileHandleForReading.readToEnd() {
-            stdoutBuffer.append(residualOut)
-        }
-        if let residualErr = try? stderrPipe.fileHandleForReading.readToEnd() {
-            stderrBuffer.append(residualErr)
-        }
+        let output = standardOutput.finish()
+        let errorOutput = standardError.finish()
 
         guard process.terminationStatus == 0 else {
-            let stderrString = String(data: stderrBuffer.snapshot(), encoding: .utf8) ?? ""
+            let stderrString = String(data: errorOutput, encoding: .utf8) ?? ""
             Self.logger.error(
                 "claude CLI exited \(process.terminationStatus, privacy: .public): \(stderrString, privacy: .public)"
             )
             return nil
         }
 
-        guard let output = String(data: stdoutBuffer.snapshot(), encoding: .utf8) else {
+        guard let text = String(data: output, encoding: .utf8) else {
             Self.logger.error("claude CLI stdout not valid UTF-8")
             return nil
         }
-        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
 

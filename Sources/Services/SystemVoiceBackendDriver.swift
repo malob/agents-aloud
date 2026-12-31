@@ -1,37 +1,9 @@
 import AppKit
 import Darwin
 import Foundation
-import Synchronization
 
 @MainActor
 final class SystemVoiceBackendDriver: SpeechBackendDriver {
-    // Accumulates stderr chunks from /usr/bin/say. The readability
-    // handler fires on a DispatchQueue (not an actor), and we read the
-    // accumulated output from the main actor after the process exits —
-    // Mutex gives us the write-from-any-thread + Sendable conformance
-    // without `@unchecked Sendable` and without manual NSLock dance.
-    private final class StandardErrorBuffer: Sendable {
-        private let data = Mutex(Data())
-
-        func append(_ newData: Data) {
-            guard !newData.isEmpty else {
-                return
-            }
-            data.withLock { $0.append(newData) }
-        }
-
-        func output() -> String? {
-            let snapshot = data.withLock { $0 }
-            guard let output = String(data: snapshot, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-                  !output.isEmpty else {
-                return nil
-            }
-
-            return output.replacingOccurrences(of: "\n", with: " ")
-        }
-    }
-
     private final class SystemVoiceJob {
         enum Outcome {
             case running
@@ -161,7 +133,6 @@ final class SystemVoiceBackendDriver: SpeechBackendDriver {
         let process = Process()
         let inputPipe = Pipe()
         let errorPipe = Pipe()
-        let errorBuffer = StandardErrorBuffer()
         let job = SystemVoiceJob(
             playbackID: request.playbackID,
             process: process,
@@ -178,27 +149,15 @@ final class SystemVoiceBackendDriver: SpeechBackendDriver {
         process.arguments = argumentsForWordsPerMinute(request.wordsPerMinute)
         process.standardInput = inputPipe
         process.standardError = errorPipe
-        let errorOutputEnded = DispatchSemaphore(value: 0)
-        errorPipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            guard !data.isEmpty else {
-                handle.readabilityHandler = nil
-                errorOutputEnded.signal()
-                return
-            }
-            errorBuffer.append(data)
-        }
+        let errorOutput = ChildOutputCollector(errorPipe)
         process.terminationHandler = { [weak self] process in
             let terminationStatus = process.terminationStatus
             let terminationReason = process.terminationReason
-            // Exit and the last stderr bytes arrive on different queues, so a
-            // failure's explanation can still be in the pipe. Bounded because
-            // a surviving child could hold the pipe open.
-            if terminationReason != .exit || terminationStatus != 0 {
-                _ = errorOutputEnded.wait(timeout: .now() + .milliseconds(250))
-            }
-            let standardErrorOutput = errorBuffer.output()
-            errorPipe.fileHandleForReading.readabilityHandler = nil
+            // Only a failure needs its explanation, and waiting for it would
+            // hold up the next message after a success.
+            let succeeded = terminationReason == .exit && terminationStatus == 0
+            let standardErrorOutput = succeeded ? nil : Self.singleLine(errorOutput.finish())
+            errorOutput.stop()
 
             Task { @MainActor in
                 self?.handleTermination(
@@ -212,12 +171,14 @@ final class SystemVoiceBackendDriver: SpeechBackendDriver {
 
         do {
             try process.run()
-            Self.configurePipeForNoSigPipe(inputPipe.fileHandleForWriting)
+            ChildProcess.throwInsteadOfSigPipe(inputPipe.fileHandleForWriting)
             try job.write(Self.withoutEmbeddedCommands(request.text))
             emit(.didStart(request.playbackID))
         } catch {
-            errorPipe.fileHandleForReading.readabilityHandler = nil
-            let standardErrorOutput = process.isRunning ? nil : errorBuffer.output()
+            let standardErrorOutput = process.isRunning
+                ? nil
+                : Self.singleLine(errorOutput.finish(timeout: 0.05))
+            errorOutput.stop()
             let failureDescription = Self.failureDescription(
                 standardErrorOutput: standardErrorOutput,
                 fallback: error.localizedDescription
@@ -288,6 +249,13 @@ final class SystemVoiceBackendDriver: SpeechBackendDriver {
         eventHandler?(event)
     }
 
+    nonisolated private static func singleLine(_ data: Data) -> String? {
+        String(decoding: data, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\n", with: " ")
+            .nilIfEmpty
+    }
+
     // `say` reads `[[…]]` as embedded speech commands and silently skips
     // whatever is inside, which loses wiki links and shell conditionals.
     nonisolated static func withoutEmbeddedCommands(_ text: String) -> String {
@@ -306,9 +274,5 @@ final class SystemVoiceBackendDriver: SpeechBackendDriver {
 
         let trimmedFallback = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmedFallback.isEmpty ? "Playback failed." : trimmedFallback
-    }
-
-    nonisolated private static func configurePipeForNoSigPipe(_ fileHandle: FileHandle) {
-        _ = fcntl(fileHandle.fileDescriptor, F_SETNOSIGPIPE, 1)
     }
 }

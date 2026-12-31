@@ -124,4 +124,57 @@ struct ClaudeCLISpeechProcessorTests {
         #expect(elapsed < .seconds(2))
         #expect(result == "non-empty")
     }
+
+    // MARK: - Children that misbehave
+
+    private func withFakeCLI(
+        _ body: String,
+        _ test: (URL) async throws -> Void
+    ) async throws {
+        let scriptURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cli-misbehaving-\(UUID().uuidString).sh")
+        try "#!/bin/sh\n\(body)\n".write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        defer { try? FileManager.default.removeItem(at: scriptURL) }
+        try await test(scriptURL)
+    }
+
+    @Test
+    func grandchildHoldingThePipeDoesNotHoldUpTheRewrite() async throws {
+        try await withFakeCLI("cat > /dev/null; sleep 20 & echo rewritten") { scriptURL in
+            let start = ContinuousClock.now
+            let output = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL }).process(text: "source")
+            #expect(output == "rewritten")
+            #expect(ContinuousClock.now - start < .seconds(5))
+        }
+    }
+
+    @Test
+    func cancellationKillsAChildThatIgnoresTermination() async throws {
+        try await withFakeCLI("trap '' TERM; while :; do sleep 0.1; done") { scriptURL in
+            let processor = ClaudeCLISpeechProcessor(binaryLocator: { scriptURL })
+            let rewrite = Task { await processor.process(text: "source") }
+            try await Task.sleep(for: .milliseconds(200))
+            let start = ContinuousClock.now
+            rewrite.cancel()
+            #expect(await rewrite.value == "source")
+            #expect(ContinuousClock.now - start < .seconds(5))
+        }
+    }
+
+    @Test
+    func writingToAnExitedChildThrowsInsteadOfKillingTheApp() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        let input = Pipe()
+        process.standardInput = input
+        try process.run()
+        process.waitUntilExit()
+
+        // Without the guard this raises SIGPIPE and ends the test run.
+        ChildProcess.throwInsteadOfSigPipe(input.fileHandleForWriting)
+        #expect(throws: (any Error).self) {
+            try input.fileHandleForWriting.write(contentsOf: Data("late".utf8))
+        }
+    }
 }

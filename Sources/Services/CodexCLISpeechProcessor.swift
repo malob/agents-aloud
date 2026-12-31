@@ -132,7 +132,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
 
         func terminate() {
             cancelledFlag.withLock { $0 = true }
-            CodexCLISpeechProcessor.terminateThenKillIfNeeded(process)
+            ChildProcess.terminateThenKill(process)
         }
     }
 
@@ -226,7 +226,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                     CodexCLISpeechProcessor.logger.error(
                         "codex CLI did not exit after terminal JSON event; terminating"
                     )
-                    CodexCLISpeechProcessor.terminateThenKillIfNeeded(resources.process)
+                    ChildProcess.terminateThenKill(resources.process)
                 }
             }
             DispatchQueue.global(qos: .utility).asyncAfter(
@@ -563,6 +563,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         }
 
         // Pipe input via stdin → Codex appends as `<stdin>` block.
+        ChildProcess.throwInsteadOfSigPipe(stdinPipe.fileHandleForWriting)
         do {
             try stdinPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
             try stdinPipe.fileHandleForWriting.close()
@@ -716,7 +717,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                         Self.logger.error(
                             "codex CLI did not exit after terminal JSON event; terminating"
                         )
-                        Self.terminateThenKillIfNeeded(resources.process)
+                        ChildProcess.terminateThenKill(resources.process)
                     }
                 }
                 DispatchQueue.global(qos: .utility).asyncAfter(
@@ -726,7 +727,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                 resources.process.waitUntilExit()
                 watchdog.cancel()
             } else {
-                Self.terminateThenKillIfNeeded(resources.process)
+                ChildProcess.terminateThenKill(resources.process)
             }
         }
         if resources.process.isRunning {
@@ -860,22 +861,6 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
 
     private static func milliseconds(from start: UInt64, to end: UInt64) -> Double {
         Double(end - start) / 1_000_000
-    }
-
-    private static func terminateThenKillIfNeeded(
-        _ process: Process,
-        gracePeriod: TimeInterval = 1
-    ) {
-        guard process.isRunning else { return }
-        let processIdentifier = process.processIdentifier
-        process.terminate()
-        DispatchQueue.global(qos: .utility).asyncAfter(
-            deadline: .now() + gracePeriod
-        ) {
-            guard process.isRunning,
-                  process.processIdentifier == processIdentifier else { return }
-            _ = Darwin.kill(processIdentifier, SIGKILL)
-        }
     }
 
     private static func readOutputFile(_ url: URL) -> String? {
