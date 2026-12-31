@@ -500,7 +500,7 @@ actor ClaudeStorageService {
                 // messages) or resume mid-line (the straddling message
                 // silently dropped forever).
                 if fileSize > cached.parsedEndOffset,
-                   let currentSignature = try? readTailSignature(transcriptURL, upTo: cached.parsedEndOffset),
+                   let currentSignature = try? TranscriptTailReader.signature(of: transcriptURL, upTo: cached.parsedEndOffset),
                    currentSignature == cached.tailSignature,
                    let appended = try? tailMessages(
                        transcriptURL,
@@ -518,7 +518,7 @@ actor ClaudeStorageService {
                         : appended.messages
                     let merged = mergeInTimestampOrder(cached.messages, appendedFiltered)
                     let capped = Array(merged.suffix(messageCap))
-                    let newSignature = (try? readTailSignature(transcriptURL, upTo: appended.endOffset)) ?? Data()
+                    let newSignature = (try? TranscriptTailReader.signature(of: transcriptURL, upTo: appended.endOffset)) ?? Data()
                     transcriptCache[cacheKey] = CachedTranscript(
                         modifiedAt: modifiedAt,
                         parsedEndOffset: appended.endOffset,
@@ -543,7 +543,7 @@ actor ClaudeStorageService {
                     filterToFinalOnly: filterToFinalOnly
                 )
             }
-            let signature = (try? readTailSignature(transcriptURL, upTo: tailLoad.endOffset)) ?? Data()
+            let signature = (try? TranscriptTailReader.signature(of: transcriptURL, upTo: tailLoad.endOffset)) ?? Data()
             transcriptCache[cacheKey] = CachedTranscript(
                 modifiedAt: modifiedAt,
                 parsedEndOffset: tailLoad.endOffset,
@@ -636,22 +636,6 @@ actor ClaudeStorageService {
         let containsMarker = tail.contains(ClaudeTranscriptParser.interruptionMarkerPrefix)
         return (ClaudeTranscriptParser.parseTranscript(tail), offset + lastNewline + 1, containsMarker)
     }
-
-    // Read up to the last `Self.tailSignatureLength` bytes of the file,
-    // ending at byte `size`. Used as a cheap fingerprint of the already-parsed
-    // prefix: if the bytes at [size-N, size) change between loads, the file
-    // was mutated (edited / rewound / rewritten), not just appended to.
-    private func readTailSignature(_ url: URL, upTo size: Int) throws -> Data {
-        guard size > 0 else { return Data() }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        let windowStart = max(0, size - Self.tailSignatureLength)
-        try handle.seek(toOffset: UInt64(windowStart))
-        let count = size - windowStart
-        return try handle.read(upToCount: count) ?? Data()
-    }
-
-    private static let tailSignatureLength = 128
 
     // Fast path: if the tail's earliest message is at-or-after the cached
     // tail, the merged list is already sorted. Only re-sort when we detect

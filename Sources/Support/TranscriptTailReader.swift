@@ -1,9 +1,9 @@
 import Foundation
 
 // Byte-level helper for reading a trailing window of a JSONL file
-// without slurping the whole thing into memory. Used by both
-// ClaudeStorageService and CodexStorageService so the cold-load
-// transcript path stays bounded regardless of session length.
+// without slurping the whole thing into memory, so ClaudeStorageService's
+// cold load stays bounded regardless of session length. (Codex rollouts
+// are too sparse for a widening window; see BackwardLineReader.)
 //
 // JSONL files are line-delimited and writers always emit a trailing
 // '\n' per record, so the right way to start a partial read on a
@@ -42,6 +42,18 @@ enum TranscriptTailReader {
         // widening windows use this as the "no point expanding
         // further" signal.
         let coversWholeFile: Bool
+    }
+
+    // Up to 128 bytes ending at `offset`: a cheap fingerprint of content that
+    // was already parsed. If it differs on a later load, the file was
+    // rewritten (rewind, edit, fork) rather than appended to.
+    static func signature(of url: URL, upTo offset: Int) throws -> Data {
+        guard offset > 0 else { return Data() }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let start = max(0, offset - 128)
+        try handle.seek(toOffset: UInt64(start))
+        return try handle.read(upToCount: offset - start) ?? Data()
     }
 
     static func readTrailingWindow(url: URL, windowSize: Int) throws -> Window {

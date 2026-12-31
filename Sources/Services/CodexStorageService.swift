@@ -24,16 +24,12 @@ import OSLog
 //   `Summary.isSubagent` based on `session_meta.agent_nickname` /
 //   `agent_role` / `source.subagent`; we filter them out here.
 //
-// - **mtime-keyed cache, no incremental-append fast path.** We cache
-//   the parsed message window keyed by file path, valid as long as
-//   mtime is unchanged. Re-clicks of an unchanged session and watcher
-//   ticks that don't actually advance mtime become sub-millisecond
-//   cache hits. On any mtime change we redo the full tail load (vs.
-//   Claude, which also has a tail-signature check to parse only the
-//   appended bytes). Codex's append cadence is low enough that the
-//   simpler invalidation is fine for now; the same byte-signature
-//   machinery from ClaudeStorageService can be lifted in here later
-//   if profiling ever shows the redundant tail-load on append events.
+// - **Rollouts can be enormous.** Long-lived threads reach many gigabytes,
+//   nearly all of it tool output and compaction records, so the last few
+//   messages can sit more than a gigabyte from the end. Loads walk
+//   backward line by line with bounded memory and give up on filling the
+//   message cap after `maximumScanBytes`; after that only appended bytes
+//   are parsed.
 actor CodexStorageService {
     private let fileManager = FileManager.default
     private let logger = Logger(subsystem: "me.malob.agentsaloud", category: "CodexStorage")
@@ -41,19 +37,18 @@ actor CodexStorageService {
     private let sessionsRoot: URL
     private let archivedSessionsRoot: URL
     private let threadDatabase: CodexThreadDatabase
-    // mtime-keyed cache: keyed by transcript file path, valid while
-    // mtime is unchanged. Repeat clicks of an unchanged session and
-    // watcher ticks that don't actually advance mtime become
-    // sub-millisecond cache hits instead of re-parsing 256 KB+ of
-    // JSONL. We don't track fileSize / tail signature here (unlike
-    // ClaudeStorageService) — Codex doesn't get an incremental-append
-    // fast path; on any mtime change we redo the full tail load.
-    // The win is on no-op refreshes, which the watcher fires plenty
-    // of due to atomic rename / coalesced write events.
+    private let maximumScanBytes: Int
+    // Keyed by transcript path. An unchanged mtime returns the messages as
+    // they are; a grown file parses only what was appended.
     private var transcriptCache: [String: CachedTranscript] = [:]
 
     private struct CachedTranscript {
         let modifiedAt: Date
+        // Just past the last complete line parsed, plus a fingerprint of the
+        // bytes before it: if those changed, the file was rewritten rather
+        // than appended to and needs a full load.
+        let parsedEndOffset: Int
+        let tailSignature: Data
         let messages: [TranscriptMessage]
         // Mode this entry was produced under. The tail-loader widens
         // until enough post-filter messages are in hand for the right
@@ -69,11 +64,13 @@ actor CodexStorageService {
         archivedSessionsRoot: URL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".codex", isDirectory: true)
             .appendingPathComponent("archived_sessions", isDirectory: true),
-        threadDatabase: CodexThreadDatabase = CodexThreadDatabase()
+        threadDatabase: CodexThreadDatabase = CodexThreadDatabase(),
+        maximumScanBytes: Int = 256 * 1024 * 1024
     ) {
         self.sessionsRoot = sessionsRoot
         self.archivedSessionsRoot = archivedSessionsRoot
         self.threadDatabase = threadDatabase
+        self.maximumScanBytes = maximumScanBytes
     }
 
     // Same shape as ClaudeStorageService.loadSessions: only return
@@ -240,59 +237,111 @@ actor CodexStorageService {
                 return cached.messages
             }
 
-            // Tail-only read keyed off the filter-aware cap. For long
-            // Codex sessions this avoids re-parsing the whole multi-MB
-            // rollout JSONL. Codex's first line is `session_meta` which
-            // the parser doesn't strictly need (sessionID comes from
-            // the filename), so dropping the file's prefix is safe.
-            let messages = try loadTranscriptTail(
-                url: transcriptURL,
-                targetCount: messageCap,
-                filterToFinalOnly: filterToFinalOnly
-            )
+            let loaded: (messages: [TranscriptMessage], endOffset: Int)
+            if let cached = transcriptCache[cacheKey],
+               cached.filterToFinalOnly == filterToFinalOnly,
+               let appended = appendedMessages(
+                   to: cached,
+                   url: transcriptURL,
+                   filterToFinalOnly: filterToFinalOnly
+               ) {
+                PerfLog.mark("CodexStorage.loadTranscript incremental appended=\(appended.messages.count)")
+                loaded = (
+                    Array((cached.messages + appended.messages).suffix(messageCap)),
+                    appended.endOffset
+                )
+            } else {
+                loaded = try loadTranscriptTail(
+                    url: transcriptURL,
+                    targetCount: messageCap,
+                    filterToFinalOnly: filterToFinalOnly
+                )
+            }
+
             transcriptCache[cacheKey] = CachedTranscript(
                 modifiedAt: modifiedAt,
-                messages: messages,
+                parsedEndOffset: loaded.endOffset,
+                tailSignature: (try? TranscriptTailReader.signature(of: transcriptURL, upTo: loaded.endOffset)) ?? Data(),
+                messages: loaded.messages,
                 filterToFinalOnly: filterToFinalOnly
             )
-            return messages
+            return loaded.messages
         }
     }
 
-    // Mirror of ClaudeStorageService's loadTranscriptTail: read the file
-    // backward in widening windows until we have enough user/assistant
-    // messages (after applying the optional intermediate-filter) or the
-    // window covers the whole file. Codex transcripts typically include
-    // lots of non-message lines (tool calls, reasoning events,
-    // turn_context, event_msg) plus, in final-only mode, intermediate
-    // assistant messages that the filter drops — so we may need to
-    // widen past the initial 256 KB on long sessions to gather the cap.
+    // Messages in the complete lines written since `cached`, or nil when the
+    // file wasn't simply appended to and has to be loaded afresh.
+    private func appendedMessages(
+        to cached: CachedTranscript,
+        url: URL,
+        filterToFinalOnly: Bool
+    ) -> (messages: [TranscriptMessage], endOffset: Int)? {
+        guard cached.parsedEndOffset > 0,
+              !cached.tailSignature.isEmpty,
+              let signature = try? TranscriptTailReader.signature(of: url, upTo: cached.parsedEndOffset),
+              signature == cached.tailSignature,
+              let handle = try? FileHandle(forReadingFrom: url) else {
+            return nil
+        }
+        defer { try? handle.close() }
+        guard let fileSize = try? Int(handle.seekToEnd()),
+              fileSize >= cached.parsedEndOffset,
+              fileSize - cached.parsedEndOffset <= maximumScanBytes,
+              (try? handle.seek(toOffset: UInt64(cached.parsedEndOffset))) != nil else {
+            return nil
+        }
+
+        let data = (try? handle.read(upToCount: fileSize - cached.parsedEndOffset)) ?? Data()
+        guard let lastNewline = data.lastIndex(of: 0x0A) else {
+            return ([], cached.parsedEndOffset)
+        }
+        let known = Set(cached.messages.map(\.id))
+        let messages = CodexTranscriptParser.parseTranscript(
+            data: Data(data[...lastNewline]),
+            sessionID: CodexTranscriptParser.sessionID(from: url)
+        ).filter { !known.contains($0.id) && !(filterToFinalOnly && $0.isIntermediate) }
+        return (messages, cached.parsedEndOffset + lastNewline + 1)
+    }
+
+    // Collect the newest `targetCount` messages (after the optional
+    // intermediate filter) by walking back from the end. A thread whose
+    // messages are buried under gigabytes of tool output returns fewer
+    // instead of reading on indefinitely, but never nothing.
     private func loadTranscriptTail(
         url: URL,
         targetCount: Int,
         filterToFinalOnly: Bool
-    ) throws -> [TranscriptMessage] {
+    ) throws -> (messages: [TranscriptMessage], endOffset: Int) {
         let sessionID = CodexTranscriptParser.sessionID(from: url)
-        var windowSize = Self.initialTailWindowBytes
-        while true {
-            let window = try TranscriptTailReader.readTrailingWindow(url: url, windowSize: windowSize)
-            if window.data.isEmpty {
-                if window.coversWholeFile { return [] }
-                windowSize = max(windowSize * 2, windowSize + Self.initialTailWindowBytes)
-                continue
+        var messageLines: [Data] = []
+        let endOffset = try BackwardLineReader.forEachLine(of: url) { line, distanceFromEnd in
+            if Self.mayHoldMessage(line) {
+                let isWanted = CodexTranscriptParser
+                    .parseTranscript(data: line, sessionID: sessionID)
+                    .contains { !(filterToFinalOnly && $0.isIntermediate) }
+                if isWanted { messageLines.append(Data(line)) }
             }
-            let allMessages = CodexTranscriptParser.parseTranscript(data: window.data, sessionID: sessionID)
-            let filtered = filterToFinalOnly
-                ? allMessages.filter { !$0.isIntermediate }
-                : allMessages
-            if filtered.count >= targetCount || window.coversWholeFile {
-                return Array(filtered.suffix(targetCount))
-            }
-            windowSize *= 2
+            if messageLines.count >= targetCount { return false }
+            return messageLines.isEmpty || distanceFromEnd < maximumScanBytes
         }
+
+        // Parsed again as one block, in file order: exact duplicates are told
+        // apart by a counter that spans a single parse.
+        let block = Data(messageLines.reversed().joined(separator: Data([0x0A])))
+        return (CodexTranscriptParser.parseTranscript(data: block, sessionID: sessionID), endOffset)
     }
 
-    private static let initialTailWindowBytes = 256 * 1024
+    // Skips decoding the multi-megabyte tool outputs and compaction records
+    // that make rollouts large. (A compaction record embeds the messages it
+    // replaced, but current Codex leaves its own text empty.) Only long lines
+    // are judged by their opening bytes, so a change in key order can't hide
+    // ordinary messages.
+    private static func mayHoldMessage(_ line: Data) -> Bool {
+        let isLong = line.count > 64 * 1024
+        let searched = isLong ? line.prefix(512) : line
+        guard searched.range(of: Data("\"message\"".utf8)) != nil else { return false }
+        return !isLong || searched.range(of: Data("\"compacted\"".utf8)) == nil
+    }
 
     // MARK: - Filesystem walk
 
