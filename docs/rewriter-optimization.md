@@ -24,7 +24,7 @@ production wiring. This document is the starting point if the work resumes.
   gives the reason, once per run of failures. Empty and over-length input is
   passed through on purpose and isn't reported.
 - Fast mode is a persisted, explicit opt-in in Settings > Rewriter. It sends
-  `service_tier="fast"`; Standard omits that override. Recheck the current
+  `--service-tier fast`; Standard omits it. Recheck the current
   provider's availability and credit rate before changing the UI's cost copy.
 - The shared speech rubric remains a prompt argument; source text arrives on
   stdin. It preserves voice, quotes, code semantics and ordered steps while

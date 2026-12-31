@@ -21,15 +21,15 @@ struct CodexCLISpeechProcessorTests {
         #expect(arguments.contains("--model\n\(CodexCLIModel.defaultValue.cliArgument)\n"))
         #expect(
             arguments.contains(
-                "-c\nmodel_reasoning_effort=\"\(CodexCLIEffort.defaultValue.cliArgument)\"\n"
+                "--effort\n\(CodexCLIEffort.defaultValue.cliArgument)\n"
             )
         )
         #expect(
             arguments.contains(
-                "-c\nmodel_verbosity=\"\(CodexCLIVerbosity.defaultValue.cliArgument)\"\n"
+                "--verbosity\n\(CodexCLIVerbosity.defaultValue.cliArgument)\n"
             )
         )
-        #expect(!arguments.contains("service_tier="))
+        #expect(!arguments.contains("--service-tier"))
         #expect(!arguments.contains("model_instructions_file="))
     }
 
@@ -120,7 +120,7 @@ struct CodexCLISpeechProcessorTests {
 
         #expect(output == "Speech-friendly rewrite.")
         let arguments = try String(contentsOf: fakeCLI.argumentsURL, encoding: .utf8)
-        #expect(arguments.contains("-c\nservice_tier=\"fast\"\n"))
+        #expect(arguments.contains("--service-tier\nfast\n"))
     }
 
     @Test

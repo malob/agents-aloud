@@ -33,18 +33,20 @@ import Darwin
 //   for a successful process exit without a usable JSON terminal event,
 //   and the original output-file path for benchmark comparison.
 //
-// Config overrides via `-c`:
-// - `model_reasoning_effort`: the model-supported reasoning rung.
-//   The app exposes low through xhigh; exact upper bounds vary by model.
-// - `model_verbosity`: low | medium | high. Surface area control on
-//   the response text. Set to `low` keeps the rewrite tight.
-// - `hide_agent_reasoning = true`: suppress reasoning from the output
-//   stream so we don't accidentally capture it.
-// - `web_search = "disabled"`: rewriter doesn't need to research.
+// - `--effort`: the model-supported reasoning rung. The app exposes low
+//   through xhigh; exact upper bounds vary by model.
+// - `--verbosity`: low | medium | high. Surface area control on the
+//   response text. Set to `low` keeps the rewrite tight.
+// - `--reasoning-summary none`: no reasoning in the output stream.
+// - `--web-search disabled`: rewriter doesn't need to research.
+// - `--service-tier fast`: opts into priority processing.
+//
+// Config overrides via `-c`, which Codex deprecates in favor of flags but
+// still needs for the two keys that have none (codex-cli 0.180.0). Leaving
+// them out isn't free: the defaults add ~1,100 tokens of approval and
+// personality instructions to every rewrite.
 // - `approval_policy = "never"`: don't pause for command approvals.
 //   Safe under read-only sandbox (no destructive action possible).
-// - `service_tier = "fast"`: opts into the fast inference tier when
-//   the `fast_mode` feature flag is enabled (it is, by default).
 // - `personality = "none"`: no conversational warmth in the rewrite
 //   voice — speech text shouldn't have model-personality leakage.
 //
@@ -476,11 +478,11 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             "--ignore-rules",
             "--sandbox", "read-only",
             "--output-last-message", outputFileURL.path,
+            "--effort", effort,
+            "--verbosity", verbosity,
+            "--reasoning-summary", "none",
+            "--web-search", "disabled",
             // -c overrides for behavior not exposed via dedicated flags.
-            "-c", "model_reasoning_effort=\"\(effort)\"",
-            "-c", "model_verbosity=\"\(verbosity)\"",
-            "-c", "hide_agent_reasoning=true",
-            "-c", "web_search=\"disabled\"",
             "-c", "approval_policy=\"never\"",
             "-c", "personality=\"none\"",
         ]
@@ -488,7 +490,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             arguments.insert("--json", at: 1)
         }
         if useFastTier {
-            arguments.append(contentsOf: ["-c", "service_tier=\"fast\""])
+            arguments.append(contentsOf: ["--service-tier", "fast"])
         }
         switch instructionDelivery {
         case .promptArgument:
