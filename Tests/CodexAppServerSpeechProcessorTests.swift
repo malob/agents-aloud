@@ -235,6 +235,8 @@ struct CodexAppServerSpeechProcessorTests {
             exit 0
         fi
 
+        # Hang loops below use short sleeps: sh runs this trap only between
+        # foreground commands, and the processor SIGKILLs after one second.
         trap '/usr/bin/touch "$exited_file"; exit 0' TERM INT EXIT
         /usr/bin/printf 'started\n' >> "$starts_file"
         for argument in "$@"; do
@@ -258,7 +260,7 @@ struct CodexAppServerSpeechProcessorTests {
             case "$line" in
                 *'"method":"initialize"'*)
                     if [ "$behavior" = 'startupHang' ]; then
-                        while :; do /bin/sleep 1; done
+                        while :; do /bin/sleep 0.05; done
                     fi
                     /usr/bin/printf '{"id":%s,"result":{"userAgent":"Codex Desktop/0.149.1","codexHome":"%s","platformFamily":"unix","platformOs":"macos"}}\n' "$request_id" "$CODEX_HOME"
                     ;;
@@ -291,12 +293,12 @@ struct CodexAppServerSpeechProcessorTests {
                     /usr/bin/printf '{"id":%s,"result":{"turn":{"id":"turn-%s","status":"inProgress","items":[],"itemsView":"full","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}\n' "$request_id" "$thread_count"
                     /usr/bin/touch "$turn_started_file"
                     if [ "$behavior" = 'hang' ]; then
-                        while :; do /bin/sleep 1; done
+                        while :; do /bin/sleep 0.05; done
                     fi
                     /usr/bin/printf '{"method":"turn/started","params":{"threadId":"thread-%s","turn":{"id":"turn-%s","status":"inProgress"}}}\n' "$thread_count" "$thread_count"
                     if [ "$behavior" = 'toolAttempt' ]; then
                         /usr/bin/printf '{"method":"item/started","params":{"threadId":"thread-%s","turnId":"turn-%s","item":{"type":"commandExecution","id":"tool-1"}}}\n' "$thread_count" "$thread_count"
-                        while :; do /bin/sleep 1; done
+                        while :; do /bin/sleep 0.05; done
                     fi
                     if [ "$thread_count" -eq 1 ]; then
                         message='First App Server rewrite.'
