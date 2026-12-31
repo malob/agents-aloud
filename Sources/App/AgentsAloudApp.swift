@@ -20,7 +20,7 @@ struct AgentsAloudApp: App {
                 // and silently no-ops. onKeyPress bubbles from the first
                 // responder and catches Space at the view level.
                 .onKeyPress(.space) {
-                    guard model.speechController.isSpeaking || model.speechController.isPaused else {
+                    guard model.speechController.isSpeaking || model.speechController.canResume else {
                         return .ignored
                     }
                     togglePlayPause()
@@ -47,7 +47,7 @@ struct AgentsAloudApp: App {
                 Button(playPauseLabel) {
                     togglePlayPause()
                 }
-                .disabled(!model.speechController.isSpeaking && !model.speechController.isPaused)
+                .disabled(!model.speechController.isSpeaking && !model.speechController.canResume)
 
                 Button("Stop") {
                     model.stopPlayback()
@@ -67,11 +67,11 @@ struct AgentsAloudApp: App {
     }
 
     private var playPauseLabel: String {
-        model.speechController.isPaused ? "Resume" : "Pause"
+        model.speechController.canResume ? "Resume" : "Pause"
     }
 
     private func togglePlayPause() {
-        if model.speechController.isPaused {
+        if model.speechController.canResume {
             model.speechController.resume()
         } else if model.speechController.isSpeaking {
             model.speechController.pause()

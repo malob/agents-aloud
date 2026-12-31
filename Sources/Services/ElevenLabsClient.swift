@@ -55,10 +55,18 @@ struct ElevenLabsClient: ElevenLabsClientType {
         self.urlSession = urlSession
     }
 
-    enum ClientError: LocalizedError, Equatable {
+    enum ClientError: LocalizedError, SpeechPlaybackFailure, Equatable {
         case invalidResponse
         case http(status: Int, message: String)
         case nonAudioResponse(contentType: String, body: String)
+
+        var affectsEveryMessage: Bool {
+            // These statuses reject the request body, i.e. this message's
+            // text. Everything else is the key, the voice, the quota or the
+            // service.
+            if case let .http(status, _) = self { return ![400, 413, 422].contains(status) }
+            return true
+        }
 
         var errorDescription: String? {
             switch self {

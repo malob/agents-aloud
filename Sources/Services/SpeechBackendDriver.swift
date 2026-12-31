@@ -18,7 +18,9 @@ enum SpeechDriverEvent: Equatable {
     case didPause(UUID)
     case didResume(UUID)
     case didFinish(UUID)
-    case didFail(UUID, description: String)
+    // `affectsEveryMessage`: the cause is the setup (network, key, voice), so
+    // the next message would fail the same way.
+    case didFail(UUID, description: String, affectsEveryMessage: Bool = false)
 
     var playbackID: UUID {
         switch self {
@@ -26,9 +28,21 @@ enum SpeechDriverEvent: Equatable {
              let .didPause(playbackID),
              let .didResume(playbackID),
              let .didFinish(playbackID),
-             let .didFail(playbackID, _):
+             let .didFail(playbackID, _, _):
             return playbackID
         }
+    }
+}
+
+// Adopted by errors that can tell a broken setup from one bad message.
+protocol SpeechPlaybackFailure: Error {
+    var affectsEveryMessage: Bool { get }
+}
+
+extension Error {
+    var preventsAllSpeech: Bool {
+        if self is URLError { return true }
+        return (self as? any SpeechPlaybackFailure)?.affectsEveryMessage ?? false
     }
 }
 

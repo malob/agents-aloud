@@ -32,6 +32,7 @@ struct SuspendedSpeechState: Equatable {
     enum Reason: Equatable {
         case paused
         case holding
+        case failed(message: String)
     }
 
     let reason: Reason
@@ -203,15 +204,19 @@ final class AppModel {
     // would be pure noise; it appears the moment a session produces
     // something.
     var suspendedSpeechState: SuspendedSpeechState? {
-        // All three are read unconditionally before the guard: these
+        // All of these are read unconditionally before the guard: these
         // reads are exactly what withObservationTracking subscribes
         // to, so short-circuiting one would silently stop the chip
         // updating when that property changes.
         let waiting = speechController.queue.count
         let isPaused = speechController.isPaused
         let isHolding = speechController.isHoldingAutoItems
+        let suspension = speechController.playbackSuspension
 
         guard waiting > 0 else { return nil }
+        if let suspension {
+            return SuspendedSpeechState(reason: .failed(message: suspension.message), waiting: waiting)
+        }
         if isPaused { return SuspendedSpeechState(reason: .paused, waiting: waiting) }
         if isHolding { return SuspendedSpeechState(reason: .holding, waiting: waiting) }
         return nil
@@ -223,7 +228,7 @@ final class AppModel {
     // on screen having apparently done nothing.
     func resumeSuspendedSpeech() {
         speechController.isHoldingAutoItems = false
-        if speechController.isPaused {
+        if speechController.canResume {
             speechController.resume()
         }
     }

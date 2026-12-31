@@ -9,7 +9,7 @@ struct PlaybackControlsView: View {
 
     var body: some View {
         ControlGroup {
-            if controller.isPaused {
+            if controller.canResume {
                 Button {
                     controller.resume()
                 } label: {

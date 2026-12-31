@@ -258,4 +258,16 @@ struct ElevenLabsClientTests {
         }
         return data
     }
+
+    @Test
+    func onlyRejectedTextIsBlamedOnTheMessage() {
+        for status in [400, 413, 422] {
+            #expect(!ElevenLabsClient.ClientError.http(status: status, message: "").preventsAllSpeech)
+        }
+        for status in [401, 403, 404, 429, 500] {
+            #expect(ElevenLabsClient.ClientError.http(status: status, message: "").preventsAllSpeech)
+        }
+        #expect(ElevenLabsBackendDriver.DriverError.noVoiceSelected.preventsAllSpeech)
+        #expect((URLError(.notConnectedToInternet) as Error).preventsAllSpeech)
+    }
 }

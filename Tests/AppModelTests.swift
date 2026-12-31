@@ -1909,6 +1909,27 @@ struct AppModelTests {
 
     @Test
     @MainActor
+    func chipExplainsAPlaybackFailureAndItsButtonRetries() async throws {
+        let fixture = try makeTestAppModel(transcripts: ["session-1.jsonl": fourMessageTranscript])
+        defer { fixture.cleanup() }
+        let spy = LiveSpeakToastPresenterSpy()
+        fixture.model.toastPresenter = spy
+        fixture.fakeDriver.startError = URLError(.notConnectedToInternet)
+        let reason = URLError(.notConnectedToInternet).localizedDescription
+
+        fixture.model.speechController.insertAuto(messageID: "m1", sourceText: "One", sessionID: "session-1")
+        try await waitUntil {
+            spy.suspendedSpeechState == SuspendedSpeechState(reason: .failed(message: reason), waiting: 1)
+        }
+
+        fixture.fakeDriver.startError = nil
+        spy.resumeAction?()
+        #expect(fixture.model.speechController.currentMessageID == "m1")
+        try await waitUntil { spy.suspendedSpeechState == nil }
+    }
+
+    @Test
+    @MainActor
     func suspendedSpeechChipAppearsOnlyOnceSomethingIsWaiting() async throws {
         let fixture = try makeTestAppModel(transcripts: ["session-1.jsonl": fourMessageTranscript])
         defer { fixture.cleanup() }

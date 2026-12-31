@@ -61,6 +61,18 @@ should discard an in-flight item's work.
   not the entire session's run. Stop clears current playback and all waiting
   work.
 
+## Failures
+
+A message that fails to play is skipped, but a failure that would repeat stops
+the queue instead of using it up: the network, key, quota, or voice is the
+problem; two messages fail in a row; or it happens while speech is paused. The
+failed message returns to the front with its rewrite intact, and the floating
+chip shows the reason and how many messages are waiting.
+
+Try Again, or clicking Speak on any message, starts playback again. New
+arrivals join the queue without another attempt. Stop, or emptying the queue,
+clears the state. A voice preview plays through it, so a fix can be checked.
+
 ## Maintenance
 
 Scheduling lives in `Sources/Services/SpeechController.swift`; regression

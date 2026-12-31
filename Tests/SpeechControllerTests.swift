@@ -777,4 +777,90 @@ struct SpeechControllerTests {
         #expect(fakeDriver.startedRequests.count == 2)
         #expect(controller.queue.isEmpty)
     }
+
+    // MARK: - Failures that would use up the queue
+
+    @MainActor
+    private func makePreparedBacklog(
+        _ count: Int
+    ) async throws -> (SpeechController, FakeSpeechBackendDriver) {
+        let (controller, fakeDriver) = makeController()
+        controller.isHoldingAutoItems = true
+        for index in 1...count {
+            controller.insertAuto(messageID: "m\(index)", sourceText: "M\(index)", sessionID: "s")
+        }
+        try await waitUntil {
+            controller.queue.count == count && controller.queue.allSatisfy { $0.readyText != nil }
+        }
+        return (controller, fakeDriver)
+    }
+
+    @Test
+    @MainActor
+    func failureThatAffectsEveryMessageKeepsTheWholeQueue() async throws {
+        let (controller, fakeDriver) = try await makePreparedBacklog(3)
+        fakeDriver.startError = URLError(.notConnectedToInternet)
+        controller.isHoldingAutoItems = false
+
+        #expect(controller.currentMessageID == nil)
+        #expect(controller.queue.map(\.id) == ["m1", "m2", "m3"])
+        #expect(controller.playbackSuspension != nil)
+
+        // Arrivals keep queueing without another attempt, and trying again
+        // while still offline loses nothing either.
+        controller.insertAuto(messageID: "m4", sourceText: "M4", sessionID: "s")
+        controller.resume()
+        #expect(controller.queue.map(\.id) == ["m1", "m2", "m3", "m4"])
+
+        fakeDriver.startError = nil
+        controller.resume()
+        #expect(controller.currentMessageID == "m1")
+        #expect(controller.playbackSuspension == nil)
+    }
+
+    @Test
+    @MainActor
+    func repeatedUnexplainedFailuresStopAfterOneSkip() async throws {
+        let (controller, fakeDriver) = try await makePreparedBacklog(5)
+        fakeDriver.startError = FakeSpeechBackendDriver.StartFailure(description: "Broken")
+        controller.isHoldingAutoItems = false
+
+        #expect(controller.queue.map(\.id) == ["m2", "m3", "m4", "m5"])
+        #expect(controller.playbackSuspension?.message == "Broken")
+    }
+
+    @Test
+    @MainActor
+    func failureWhilePausedStaysQuiet() async throws {
+        let (controller, fakeDriver) = try await makePreparedBacklog(2)
+        controller.isHoldingAutoItems = false
+        let playbackID = try #require(fakeDriver.startedRequests.first?.playbackID)
+
+        fakeDriver.emit(.didPause(playbackID))
+        fakeDriver.emit(.didFail(playbackID, description: "Connection lost"))
+
+        #expect(controller.currentMessageID == nil)
+        #expect(controller.queue.map(\.id) == ["m1", "m2"])
+        controller.resume()
+        #expect(controller.currentMessageID == "m1")
+    }
+
+    @Test
+    @MainActor
+    func askingForAMessageOrStoppingEndsTheSuspension() async throws {
+        let (controller, fakeDriver) = try await makePreparedBacklog(2)
+        fakeDriver.startError = URLError(.timedOut)
+        controller.isHoldingAutoItems = false
+        fakeDriver.startError = nil
+
+        controller.insertManual(messageID: "clicked", sourceText: "Clicked", sessionID: "s")
+        try await waitUntil { controller.currentMessageID == "clicked" }
+
+        fakeDriver.startError = URLError(.timedOut)
+        controller.cancel(messageID: "clicked")
+        #expect(controller.playbackSuspension != nil)
+        controller.stop()
+        #expect(controller.playbackSuspension == nil)
+        #expect(controller.queue.isEmpty)
+    }
 }

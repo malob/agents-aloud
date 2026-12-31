@@ -89,7 +89,7 @@ struct SystemVoiceBackendDriverTests {
         }
 
         let failEvent = recorder.events.first { if case .didFail = $0 { return true } else { return false } }
-        if case let .didFail(id, description) = failEvent {
+        if case let .didFail(id, description, _) = failEvent {
             #expect(id == req.playbackID)
             #expect(description.contains("boom-marker"))
         } else {

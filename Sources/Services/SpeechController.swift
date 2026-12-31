@@ -19,9 +19,12 @@ final class SpeechController {
     private struct ActivePlayback {
         let request: SpeechRequest
         let backend: SpeechBackend
-        let messageID: String
-        let sessionID: String
-        let source: PendingSpeechItem.Source
+        // Kept whole so a failure can put it back in the queue, rewrite and all.
+        let item: PendingSpeechItem
+
+        var messageID: String { item.id }
+        var sessionID: String { item.sessionID }
+        var source: PendingSpeechItem.Source { item.source }
     }
 
     private enum PlaybackState {
@@ -156,6 +159,19 @@ final class SpeechController {
         }
     }
 
+    // Set when playback failed in a way that would use up the queue: the
+    // network or key is bad, two messages failed in a row, or it happened
+    // while the user had speech paused. The failed message goes back to the
+    // front and nothing plays until the user resumes, asks for a message, or
+    // stops. A listener in another app can't see an error banner, so skipping
+    // ahead would lose the whole backlog without a sound.
+    private(set) var playbackSuspension: PlaybackSuspension?
+    @ObservationIgnored private var consecutiveFailures = 0
+
+    struct PlaybackSuspension: Equatable {
+        let message: String
+    }
+
     var backend: SpeechBackend = .systemVoice {
         didSet {
             guard oldValue != backend else { return }
@@ -196,6 +212,7 @@ final class SpeechController {
 
     var isSpeaking: Bool { playbackState.isSpeaking }
     var isPaused: Bool { playbackState.isPaused }
+    var canResume: Bool { isPaused || (playbackSuspension != nil && !isSpeaking) }
     var currentMessageID: String? { playbackState.activePlayback?.messageID }
     // Session that owns the currently-active utterance (playing OR
     // paused), nil when idle. Lets the UI show which session is
@@ -268,6 +285,7 @@ final class SpeechController {
         sessionID: String
     ) {
         appendManual(messageID: messageID, sourceText: sourceText, sessionID: sessionID)
+        clearPlaybackSuspension()
         onQueueChanged()
     }
 
@@ -285,6 +303,7 @@ final class SpeechController {
                 sessionID: message.sessionID
             )
         }
+        clearPlaybackSuspension()
         onQueueChanged()
     }
 
@@ -358,7 +377,12 @@ final class SpeechController {
     }
 
     func resume() {
-        activeDriver?.resume()
+        if let activeDriver {
+            activeDriver.resume()
+        } else if playbackSuspension != nil {
+            clearPlaybackSuspension()
+            onQueueChanged()
+        }
     }
 
     // Full stop: kill current audio, drop the queue, cancel any
@@ -369,6 +393,7 @@ final class SpeechController {
         // End the attribution stream: the next message is a fresh
         // start, not a transition from whatever was last heard.
         lastPlayedSessionID = nil
+        clearPlaybackSuspension()
         clearQueueAndRewriter()
     }
 
@@ -485,6 +510,8 @@ final class SpeechController {
     // Reconcile the session at every mutation/completion before either
     // consumer selects work; both use the same projected queue.
     private func onQueueChanged() {
+        // With nothing left to protect, the next arrival gets a fresh try.
+        if pendingItems.isEmpty { clearPlaybackSuspension() }
         updateAutoSession()
         startRewriterIfNeeded()
         promoteNextIfReady()
@@ -559,7 +586,38 @@ final class SpeechController {
     }
 
     private func isGated(_ item: PendingSpeechItem) -> Bool {
-        isHoldingAutoItems && item.source == .auto
+        // A voice preview is how the user checks that a fix worked.
+        if playbackSuspension != nil, item.id != Self.previewMessageID { return true }
+        return isHoldingAutoItems && item.source == .auto
+    }
+
+    private func clearPlaybackSuspension() {
+        playbackSuspension = nil
+        consecutiveFailures = 0
+    }
+
+    // One bad message is skipped so the rest can play. Anything that looks
+    // like it would repeat stops the queue instead; resuming starts the count
+    // again, so a message that keeps failing on its own gets skipped then.
+    private func handlePlaybackFailure(
+        of item: PendingSpeechItem,
+        description: String,
+        affectsEveryMessage: Bool,
+        whilePaused: Bool
+    ) {
+        logger.error(
+            "Playback failed for \(item.id, privacy: .public): \(description, privacy: .public)"
+        )
+        showPlaybackError(description)
+        playbackState = .idle
+        if item.id != Self.previewMessageID {
+            consecutiveFailures += 1
+            if affectsEveryMessage || whilePaused || consecutiveFailures > 1 {
+                pendingItems.insert(item, at: 0)
+                playbackSuspension = PlaybackSuspension(message: description)
+            }
+        }
+        onQueueChanged()
     }
 
     // Build a SpeechRequest from a PendingSpeechItem's ready state and
@@ -581,9 +639,7 @@ final class SpeechController {
         let activePlayback = ActivePlayback(
             request: request,
             backend: backend,
-            messageID: item.id,
-            sessionID: item.sessionID,
-            source: item.source
+            item: item
         )
 
         do {
@@ -598,14 +654,12 @@ final class SpeechController {
             lastPlayedSessionID = item.sessionID
             playbackState = .speaking(activePlayback)
         } catch {
-            logger.error(
-                "Playback failed to start for \(item.id, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            handlePlaybackFailure(
+                of: item,
+                description: error.localizedDescription,
+                affectsEveryMessage: error.preventsAllSpeech,
+                whilePaused: false
             )
-            showPlaybackError(error.localizedDescription)
-            playbackState = .idle
-            // Failure drops the current attempt; try promoting the
-            // next queued ready item instead of stranding the rest.
-            onQueueChanged()
         }
     }
 
@@ -683,16 +737,6 @@ final class SpeechController {
         }
     }
 
-    private func finishCurrentPlayback(playbackID: UUID) {
-        guard let activePlayback = playbackState.activePlayback,
-              activePlayback.request.playbackID == playbackID else {
-            return
-        }
-
-        playbackState = .idle
-        onQueueChanged()
-    }
-
     private func handleDriverEvent(_ event: SpeechDriverEvent) {
         guard let activePlayback = playbackState.activePlayback,
               activePlayback.request.playbackID == event.playbackID else {
@@ -708,13 +752,16 @@ final class SpeechController {
         case .didPause:
             playbackState = .paused(activePlayback)
         case .didFinish:
-            finishCurrentPlayback(playbackID: activePlayback.request.playbackID)
-        case let .didFail(_, description):
-            logger.error(
-                "Playback failed for \(activePlayback.messageID, privacy: .public): \(description, privacy: .public)"
+            consecutiveFailures = 0
+            playbackState = .idle
+            onQueueChanged()
+        case let .didFail(_, description, affectsEveryMessage):
+            handlePlaybackFailure(
+                of: activePlayback.item,
+                description: description,
+                affectsEveryMessage: affectsEveryMessage,
+                whilePaused: isPaused
             )
-            showPlaybackError(description)
-            finishCurrentPlayback(playbackID: activePlayback.request.playbackID)
         }
     }
 }

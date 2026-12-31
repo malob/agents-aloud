@@ -214,7 +214,8 @@ final class LiveSpeakToastPanelPresenter: LiveSpeakToastPresenting {
     }
 }
 
-// "Speech is stopped and things are piling up behind it." Persistent
+// "Speech is stopped and things are piling up behind it": paused, held, or
+// stopped by a playback failure, in which case it says why. Persistent
 // by design — the failure mode it exists to catch is pausing, getting
 // absorbed in what you were doing, and discovering a ten-minute
 // backlog later. Resume is the primary action because that's the way
@@ -235,13 +236,21 @@ struct SuspendedSpeechChipView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.headline)
+                if case let .failed(message) = state.reason {
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .frame(width: 260, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text("\(state.waiting) waiting")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             .frame(minWidth: 140, alignment: .leading)
 
-            Button("Resume", action: onResume)
+            Button(resumeLabel, action: onResume)
                 .buttonStyle(.borderedProminent)
 
             Button("Clear", action: onClear)
@@ -256,7 +265,13 @@ struct SuspendedSpeechChipView: View {
         switch state.reason {
         case .paused: return "Speech paused"
         case .holding: return "Holding new messages"
+        case .failed: return "Speech stopped"
         }
+    }
+
+    private var resumeLabel: String {
+        if case .failed = state.reason { return "Try Again" }
+        return "Resume"
     }
 
     // Matches the toolbar Hold glyph for the holding case, and stays
@@ -266,6 +281,7 @@ struct SuspendedSpeechChipView: View {
         switch state.reason {
         case .paused: return "pause.circle.fill"
         case .holding: return "hand.raised.fill"
+        case .failed: return "exclamationmark.triangle.fill"
         }
     }
 }

@@ -50,8 +50,10 @@ final class ElevenLabsBackendDriver: SpeechBackendDriver {
     }
     @ObservationIgnored private var active: Active?
 
-    enum DriverError: LocalizedError, Equatable {
+    enum DriverError: LocalizedError, SpeechPlaybackFailure, Equatable {
         case noVoiceSelected
+
+        var affectsEveryMessage: Bool { true }
 
         var errorDescription: String? {
             switch self {
@@ -188,7 +190,11 @@ final class ElevenLabsBackendDriver: SpeechBackendDriver {
         guard let active, active.request.playbackID == playbackID else { return }
         let handler = active.eventHandler
         self.active = nil
-        handler(.didFail(playbackID, description: error.localizedDescription))
+        handler(.didFail(
+            playbackID,
+            description: error.localizedDescription,
+            affectsEveryMessage: error.preventsAllSpeech
+        ))
     }
 
     // Generation speed is pinned to ElevenLabs' natural pace; the WPM
