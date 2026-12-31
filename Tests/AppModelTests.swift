@@ -1935,6 +1935,44 @@ struct AppModelTests {
         #expect(spy.rewriteFailures == ["No luck.", "No luck."])
     }
 
+    @Test
+    @MainActor
+    func closedSessionKeepsItsNameAndCanStillBeSilenced() async throws {
+        let fixture = try makeTestAppModel(transcripts: [
+            "session-1.jsonl": fourMessageTranscript,
+            "session-2.jsonl": fourMessageTranscript.replacingOccurrences(of: "session-1", with: "session-2"),
+        ])
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        await model.start()
+        let name = try #require(model.sessions.first { $0.id == "session-2" }?.summary)
+
+        model.speechController.insertAuto(messageID: "a", sourceText: "From one", sessionID: "session-1")
+        for id in ["b", "c"] {
+            model.speechController.insertAuto(messageID: id, sourceText: "From two", sessionID: "session-2")
+        }
+        try await waitUntil {
+            model.speechController.currentMessageID == "a"
+                && model.speechController.queue.allSatisfy { $0.readyText != nil }
+        }
+
+        // session-2 closes while its messages wait.
+        try FileManager.default.removeItem(
+            at: fixture.projectsRoot.appendingPathComponent("demo-project/session-2.jsonl")
+        )
+        await model.refreshSessions()
+        #expect(model.sessions.map(\.id) == ["session-1"])
+
+        let first = try #require(fixture.fakeDriver.startedRequests.first)
+        fixture.fakeDriver.emit(.didFinish(first.playbackID))
+        #expect(fixture.fakeDriver.startedRequests.last?.text == "From \(name). From two")
+        #expect(model.currentSpokenMessage == .init(text: "From two", sessionTitle: name, projectPath: nil))
+
+        // The notice's Turn Off button still reaches what is left.
+        model.disableLiveRead(for: "session-2")
+        #expect(model.speechController.queue.isEmpty)
+    }
+
     // MARK: - Suspended-speech chip
 
     @Test

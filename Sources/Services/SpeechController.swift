@@ -76,7 +76,8 @@ final class SpeechController {
 
     // Resolves a sessionID to a short, spoken-friendly label for the
     // cross-session attribution cue ("From <label>."). Looked up at
-    // speak() time so a renamed session announces its current name.
+    // speak() time so a renamed session announces its current name, and when
+    // a message is queued, as the fallback once its session has closed.
     // AppModel wires this to its session list; nil ⇒ no cue (unknown
     // session, or caller didn't wire a provider).
     @ObservationIgnored var sessionLabelProvider: @MainActor (String) -> String? = { _ in nil }
@@ -227,6 +228,7 @@ final class SpeechController {
     // sessions WILL auto-read) and from lastPlayedSessionID (which
     // persists past the end of playback for the attribution cue).
     var currentSessionID: String? { playbackState.activePlayback?.sessionID }
+    var currentItem: PendingSpeechItem? { playbackState.activePlayback?.item }
 
     // Everything the UI needs to render per-row status for a given
     // message. One enum instead of a grab-bag of booleans so the row
@@ -328,7 +330,8 @@ final class SpeechController {
             sourceText: sourceText,
             rewriteState: .pending,
             source: .auto,
-            sessionID: sessionID
+            sessionID: sessionID,
+            sessionLabel: sessionLabelProvider(sessionID)
         )
         pendingItems.append(item)
         onQueueChanged()
@@ -479,7 +482,8 @@ final class SpeechController {
                 sourceText: existing.sourceText,
                 rewriteState: existing.rewriteState,
                 source: .manual,
-                sessionID: existing.sessionID
+                sessionID: existing.sessionID,
+                sessionLabel: existing.sessionLabel
             ))
         } else {
             pendingItems.append(PendingSpeechItem(
@@ -487,7 +491,8 @@ final class SpeechController {
                 sourceText: sourceText,
                 rewriteState: .pending,
                 source: .manual,
-                sessionID: sessionID
+                sessionID: sessionID,
+                sessionLabel: sessionLabelProvider(sessionID)
             ))
         }
     }
@@ -681,7 +686,7 @@ final class SpeechController {
     // of a stream (lastPlayedSessionID == nil) or within one session.
     private func attributedText(_ text: String, for item: PendingSpeechItem) -> String {
         guard shouldAttribute(item) else { return text }
-        guard let label = sessionLabelProvider(item.sessionID)?
+        guard let label = (sessionLabelProvider(item.sessionID) ?? item.sessionLabel)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
             !label.isEmpty else {
             return text

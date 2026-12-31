@@ -957,9 +957,12 @@ final class AppModel {
     // Session-ID-based (unlike the selection-coupled toggle above)
     // because the toast's Turn Off targets a session the user may
     // never have selected.
+    // Drains even when the session is already gone from the live set: it may
+    // have closed with messages still queued.
     func disableLiveRead(for sessionID: SessionSummary.ID) {
-        guard liveReadSessionIDs.contains(sessionID) else { return }
-        liveReadSessionIDs.remove(sessionID)
+        if liveReadSessionIDs.contains(sessionID) {
+            liveReadSessionIDs.remove(sessionID)
+        }
         speechController.drainAutoQueue(for: sessionID)
     }
 
@@ -1585,14 +1588,24 @@ final class AppModel {
         return title.isEmpty ? session.projectName : title
     }
 
-    func findMessage(id: TranscriptMessage.ID) -> (message: TranscriptMessage, session: SessionSummary)? {
-        for session in sessions {
-            if let messages = transcriptMessagesBySession[session.id],
-               let message = messages.first(where: { $0.id == id }) {
-                return (message, session)
-            }
-        }
-        return nil
+    // What the system's Now Playing display shows for the current utterance.
+    // Built from the queued item, not the transcript, so a message outlives
+    // its session closing mid-sentence.
+    struct SpokenMessage: Equatable {
+        let text: String
+        let sessionTitle: String?
+        let projectPath: String?
+    }
+
+    var currentSpokenMessage: SpokenMessage? {
+        guard let item = speechController.currentItem,
+              item.id != SpeechController.previewMessageID else { return nil }
+        let session = sessions.first { $0.id == item.sessionID }
+        return SpokenMessage(
+            text: item.sourceText,
+            sessionTitle: session?.summary ?? item.sessionLabel,
+            projectPath: session?.projectPath
+        )
     }
 
     private func watcherErrorMessage(_ error: TranscriptFileWatcherError) -> String {

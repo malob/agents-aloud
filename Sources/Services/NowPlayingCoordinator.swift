@@ -153,25 +153,23 @@ final class NowPlayingCoordinator {
 
         let controller = model.speechController
 
-        // Reading these three drives the observation subscription —
-        // future mutations re-fire `trackPlaybackState`.
-        let currentID = controller.currentMessageID
+        // These reads drive the observation subscription — future
+        // mutations re-fire `trackPlaybackState`.
+        let spoken = model.currentSpokenMessage
         let isSpeaking = controller.isSpeaking
         let isPaused = controller.isPaused
 
-        guard let currentID,
-              let (message, session) = model.findMessage(id: currentID) else {
-            // Nothing playing (or message dropped from the transcript
-            // cache). Clear so the Now Playing widget doesn't cling to
-            // stale metadata.
+        guard let spoken else {
+            // Nothing playing. Clear so the Now Playing widget doesn't
+            // cling to stale metadata.
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
         }
 
         var info: [String: Any] = [:]
-        info[MPMediaItemPropertyTitle] = Self.snippet(from: message.text)
-        info[MPMediaItemPropertyArtist] = session.summary
-        info[MPMediaItemPropertyAlbumTitle] = session.projectPath
+        info[MPMediaItemPropertyTitle] = Self.snippet(from: spoken.text)
+        info[MPMediaItemPropertyArtist] = spoken.sessionTitle
+        info[MPMediaItemPropertyAlbumTitle] = spoken.projectPath
         // Playback rate: 1.0 = playing, 0.0 = paused. If neither —
         // i.e. the item's in the queue but not actively speaking —
         // we still surface metadata (so Control Center shows "what's

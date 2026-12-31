@@ -21,6 +21,9 @@ struct PendingSpeechItem: Identifiable, Equatable {
     var rewriteState: RewriteState
     let source: Source
     let sessionID: String
+    // The session's name when the message was queued. Its session can close
+    // and leave the sidebar long before its turn to speak comes.
+    var sessionLabel: String?
     // Voice and rate are deliberately NOT stored here. They're
     // looked up fresh at speak() time from the current backend +
     // user preferences. That decoupling is what lets the queue
