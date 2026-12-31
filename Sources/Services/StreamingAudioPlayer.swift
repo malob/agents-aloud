@@ -86,6 +86,8 @@ final class StreamingAudioPlayer {
         // utterance's PCM only — released when the session ends.
         var rawChunks: [Data] = []
         var boundaryObserver: Any?
+        // Backstop for the boundary observer; see armEndBoundaryObserver.
+        var endWatchdog: Task<Void, Never>?
         let onFinish: @MainActor () -> Void
         let onError: @MainActor (Error) -> Void
 
@@ -371,8 +373,8 @@ final class StreamingAudioPlayer {
     // Install the end-of-media boundary observer. Factored out of
     // markStreamEnded so flush-recovery can re-arm it on the rebuilt
     // synchronizer (the prior observer died with the discarded one).
-    // Caller must clear session.boundaryObserver first when the old
-    // synchronizer is gone. Boundary observers run on media time, so
+    // Caller must remove session.boundaryObserver first when replacing the
+    // synchronizer. Boundary observers run on media time, so
     // rate changes and pauses are accounted for automatically.
     private func armEndBoundaryObserver(session: Session) {
         let end = CMTime(value: session.enqueuedSamples, timescale: CMTimeScale(session.sampleRate))
@@ -391,6 +393,27 @@ final class StreamingAudioPlayer {
         // directly here covers the clock-already-past-end case.
         if session.clockStarted, synchronizer.currentTime() >= end {
             boundaryReached(sessionID: id)
+            return
+        }
+
+        // AVFoundation occasionally never delivers a boundary that falls
+        // just after the observer is installed, and a missed finish leaves
+        // SpeechController in .speaking with the queue blocked behind it.
+        // Media time is still the test here, so pauses and rate stay
+        // accounted for.
+        session.endWatchdog?.cancel()
+        session.endWatchdog = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled,
+                      let self,
+                      let current = self.state.session,
+                      current.id == id else { return }
+                if current.clockStarted, self.synchronizer.currentTime() >= end {
+                    self.boundaryReached(sessionID: id)
+                    return
+                }
+            }
         }
     }
 
@@ -409,6 +432,12 @@ final class StreamingAudioPlayer {
         let resumeTime = session.clockStarted ? synchronizer.currentTime() : .zero
         logger.warning("Recovering from automatic flush: replaying \(session.rawChunks.count, privacy: .public) chunks at \(resumeTime.seconds, privacy: .public)s (wasPlaying=\(wasPlaying, privacy: .public))")
 
+        // Observers must be removed from the synchronizer that issued them,
+        // and the rebuild below discards it.
+        if let observer = session.boundaryObserver {
+            synchronizer.removeTimeObserver(observer)
+            session.boundaryObserver = nil
+        }
         rebuildPipeline()
 
         var offset: Int64 = 0
@@ -434,8 +463,6 @@ final class StreamingAudioPlayer {
             maybeStartClock(session)
         }
 
-        // The prior observer was tied to the now-discarded synchronizer.
-        session.boundaryObserver = nil
         if session.streamEnded {
             armEndBoundaryObserver(session: session)
         }
@@ -472,6 +499,7 @@ final class StreamingAudioPlayer {
     private func teardownWithoutCallback() {
         if let session = state.session {
             session.consumeTask?.cancel()
+            session.endWatchdog?.cancel()
             if let observer = session.boundaryObserver {
                 synchronizer.removeTimeObserver(observer)
                 session.boundaryObserver = nil
