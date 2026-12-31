@@ -166,12 +166,25 @@ final class SystemVoiceBackendDriver: SpeechBackendDriver {
         process.arguments = argumentsForWordsPerMinute(request.wordsPerMinute)
         process.standardInput = inputPipe
         process.standardError = errorPipe
+        let errorOutputEnded = DispatchSemaphore(value: 0)
         errorPipe.fileHandleForReading.readabilityHandler = { handle in
-            errorBuffer.append(handle.availableData)
+            let data = handle.availableData
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                errorOutputEnded.signal()
+                return
+            }
+            errorBuffer.append(data)
         }
         process.terminationHandler = { [weak self] process in
             let terminationStatus = process.terminationStatus
             let terminationReason = process.terminationReason
+            // Exit and the last stderr bytes arrive on different queues, so a
+            // failure's explanation can still be in the pipe. Bounded because
+            // a surviving child could hold the pipe open.
+            if terminationReason != .exit || terminationStatus != 0 {
+                _ = errorOutputEnded.wait(timeout: .now() + .milliseconds(250))
+            }
             let standardErrorOutput = errorBuffer.output()
             errorPipe.fileHandleForReading.readabilityHandler = nil
 
