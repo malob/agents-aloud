@@ -140,9 +140,15 @@ Sources/
   [CodexStorageService.swift](Sources/Services/CodexStorageService.swift)
 
 - **Automated runs are not conversations.** `codex exec` threads
-  (`source = 'exec'`) and headless `claude -p` runs stay out of the sidebar,
-  because auto Live Speak would read them aloud. For Claude, `entrypoint` alone
+  (`source = 'exec'`), Codex runs started by Claude Code's plugin
+  (`originator = 'Claude Code'`; their source is `vscode`, like the Codex app's
+  own) and headless `claude -p` runs stay out of the sidebar, because auto
+  Live Speak would read them aloud. For Claude, `entrypoint` alone
   isn't enough: see the registry facts below.
+
+- **Claude rewrites launch with `--safe-mode`.** It keeps the user's CLAUDE.md,
+  hooks and plugins out of the prompt and is the leanest mode that still uses
+  their subscription; `--bare` needs an API key.
 
 - **A failed load is not an empty list.** Sidebar refreshes run one at a time
   and are never cancelled once started; a source that throws keeps its last
