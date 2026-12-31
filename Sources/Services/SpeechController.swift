@@ -2,23 +2,12 @@ import Foundation
 import Observation
 import OSLog
 
-// Owns the single source of truth for "what's going to play and in
-// what order." The queue holds PendingSpeechItems carrying their own
-// rewrite state, so ordering is set by queue position (not by which
-// rewrite happened to finish first). A single serial rewriter walks
-// the queue top-down, one item at a time. When the head of the queue
-// is .ready AND no active playback, we promote it to activePlayback
-// and start the driver.
-//
-// Committed-head semantic: once the rewriter starts on an item, that
-// item is committed to play next — subsequent inserts go AFTER it,
-// not ahead of it. The only things that can interrupt a committed
-// rewrite are stop() / session switch / backend switch / drainAuto
-// (the last only if the rewriter was working on an auto item that
-// got drained). A manual Speak click while something is rewriting
-// queues the new message behind the committed one, matching the
-// user mental model: "the thing at the top of the queue is set,
-// nothing jumps it."
+// One collection owns pending messages and their rewrite results. The
+// projected queue puts manual requests first, then drains Live Speak one
+// session at a time. Playback, rewrite selection, and UI positions share
+// that projection; preparation never reserves a future playback slot.
+// In-flight rewrites finish even when arrivals change what should play
+// next. Their results stay attached to the original items until needed.
 @MainActor
 @Observable
 final class SpeechController {
@@ -32,6 +21,7 @@ final class SpeechController {
         let backend: SpeechBackend
         let messageID: String
         let sessionID: String
+        let source: PendingSpeechItem.Source
     }
 
     private enum PlaybackState {
@@ -105,18 +95,41 @@ final class SpeechController {
     @ObservationIgnored private var lastPlayedSessionID: String?
 
     private var playbackState: PlaybackState = .idle
-    // The ordered queue of items waiting to play. Items enter via
-    // insertManual / insertAuto / insertManualSequence; exit when
-    // promoted to activePlayback. UI observes this to render the
-    // "Rewriting…" label on any row whose item is .rewriting.
-    private(set) var queue: [PendingSpeechItem] = []
+    // Preserve arrival order independently of the projected listening
+    // order so the oldest remaining message decides the next session.
+    private var pendingItems: [PendingSpeechItem] = []
+    // Separate from attribution: manual playback/preview is a detour,
+    // not a transfer of the automatic session's turn.
+    private var autoSessionID: String?
+
+    var queue: [PendingSpeechItem] {
+        var result: [PendingSpeechItem] = []
+        var sessionOrder: [String] = []
+        var autoItems: [String: [PendingSpeechItem]] = [:]
+        for item in pendingItems {
+            if item.source == .manual {
+                result.append(item)
+            } else {
+                if autoItems[item.sessionID] == nil {
+                    sessionOrder.append(item.sessionID)
+                }
+                autoItems[item.sessionID, default: []].append(item)
+            }
+        }
+        if let autoSessionID, let currentRun = autoItems.removeValue(forKey: autoSessionID) {
+            result.append(contentsOf: currentRun)
+        }
+        for sessionID in sessionOrder {
+            result.append(contentsOf: autoItems[sessionID] ?? [])
+        }
+        return result
+    }
 
     // The Task currently performing a SpeechTextProcessor.process call.
     // Only one at a time — rewrites are serial. Once a target is
     // picked it runs to completion; inserts never cancel an in-flight
-    // rewrite (that's the committed-head invariant). Cancellation
-    // only happens via stop / session switch / backend switch /
-    // drainAutoQueue-where-target-was-auto.
+    // rewrite. Only explicit stop, item cancellation, or draining the
+    // target's automatic session cancels it.
     @ObservationIgnored private var rewriterTask: Task<Void, Never>?
     @ObservationIgnored private var rewriterTargetID: String?
 
@@ -139,7 +152,7 @@ final class SpeechController {
             // collapsing to newest-per-session: skip and stop already
             // give the user cheap ways to shed a backlog they don't
             // want, and replay is sometimes the point.
-            promoteNextIfReady()
+            onQueueChanged()
         }
     }
 
@@ -197,7 +210,7 @@ final class SpeechController {
     enum MessageStatus: Equatable {
         case idle
         case speaking                        // currently playing
-        case rewriting                       // being rewritten (always queue head under committed-head)
+        case rewriting                       // may be preparing a later item
         case queued(position: Int)           // in queue, 0-indexed position
 
         var isInFlight: Bool {
@@ -210,10 +223,11 @@ final class SpeechController {
 
     func status(for messageID: String) -> MessageStatus {
         if currentMessageID == messageID { return .speaking }
-        guard let index = queue.firstIndex(where: { $0.id == messageID }) else {
+        let orderedItems = queue
+        guard let index = orderedItems.firstIndex(where: { $0.id == messageID }) else {
             return .idle
         }
-        if case .rewriting = queue[index].rewriteState {
+        if case .rewriting = orderedItems[index].rewriteState {
             return .rewriting
         }
         return .queued(position: index)
@@ -246,25 +260,14 @@ final class SpeechController {
     // of manual clicks and keeping auto (Live Speak) items behind all
     // manual items.
     //
-    // Dedupe: if the messageID is already in the queue or currently
-    // playing, no-op. The user's click is interpreted as "I want this
-    // spoken" — which is either already in motion or already happening.
+    // A queued auto item can become a manual request without repeating
+    // its rewrite. Already-manual or currently-playing items stay put.
     func insertManual(
         messageID: String,
         sourceText: String,
         sessionID: String
     ) {
-        guard !isQueuedOrActive(messageID: messageID) else { return }
-
-        let item = PendingSpeechItem(
-            id: messageID,
-            sourceText: sourceText,
-            rewriteState: .pending,
-            source: .manual,
-            sessionID: sessionID
-        )
-        let index = indexForManualInsert()
-        queue.insert(item, at: index)
+        appendManual(messageID: messageID, sourceText: sourceText, sessionID: sessionID)
         onQueueChanged()
     }
 
@@ -275,25 +278,18 @@ final class SpeechController {
         _ messages: [(messageID: String, sourceText: String, sessionID: String)]
     ) {
         guard !messages.isEmpty else { return }
-        var insertIndex = indexForManualInsert()
         for message in messages {
-            guard !isQueuedOrActive(messageID: message.messageID) else { continue }
-            let item = PendingSpeechItem(
-                id: message.messageID,
+            appendManual(
+                messageID: message.messageID,
                 sourceText: message.sourceText,
-                rewriteState: .pending,
-                source: .manual,
                 sessionID: message.sessionID
             )
-            queue.insert(item, at: insertIndex)
-            insertIndex += 1
         }
         onQueueChanged()
     }
 
-    // Live Speak arrival → tail of queue. No special handling, just
-    // append and let the serial pipeline do its thing. This is the
-    // entire Live Speak integration from the queue's perspective.
+    // Keep original arrival order; the projection extends the current
+    // session's run even when another session has older waiting items.
     func insertAuto(
         messageID: String,
         sourceText: String,
@@ -308,7 +304,7 @@ final class SpeechController {
             source: .auto,
             sessionID: sessionID
         )
-        queue.append(item)
+        pendingItems.append(item)
         onQueueChanged()
     }
 
@@ -343,7 +339,7 @@ final class SpeechController {
             source: .manual,
             sessionID: Self.previewMessageID
         )
-        queue.insert(item, at: 0)
+        pendingItems.insert(item, at: 0)
         if let current = currentMessageID {
             cancel(messageID: current)
         } else {
@@ -393,46 +389,36 @@ final class SpeechController {
         if currentMessageID == messageID {
             (activeDriver ?? currentDriver).stop()
             playbackState = .idle
-            promoteNextIfReady()
+            onQueueChanged()
             return
         }
-        guard let index = queue.firstIndex(where: { $0.id == messageID }) else {
+        guard let index = pendingItems.firstIndex(where: { $0.id == messageID }) else {
             return
         }
         let wasRewriterTarget = rewriterTargetID == messageID
         if wasRewriterTarget {
             cancelRewriterIfRunning()
         }
-        queue.remove(at: index)
-        // cancelRewriterIfRunning above bumped the removed item back
-        // to .pending — but since we just removed it from the queue,
-        // that doesn't matter. Kick the rewriter onto whatever's next.
-        if wasRewriterTarget {
-            startRewriterIfNeeded()
-        }
-        promoteNextIfReady()
+        pendingItems.remove(at: index)
+        onQueueChanged()
     }
 
     // Drop queued AUTO items belonging to a specific session but
     // preserve everything else (manual items, auto items from other
     // sessions, the current utterance). Used by "Stop Live Speak"
-    // for a single session under the one-Live-Speak-at-a-time rule.
-    // The user's manual intent survives toggling auto off, and so
-    // do any residual auto items from a session that previously had
-    // Live Speak before it was transferred away.
+    // for one session; manual intent survives toggling automatic speech off.
     func drainAutoQueue(for sessionID: String) {
         let hadRewritingAutoForSession = rewriterTargetID.flatMap { id in
-            queue.first(where: {
+            pendingItems.first(where: {
                 $0.id == id && $0.source == .auto && $0.sessionID == sessionID
             })
         } != nil
-        queue.removeAll(where: { $0.source == .auto && $0.sessionID == sessionID })
+        pendingItems.removeAll(where: { $0.source == .auto && $0.sessionID == sessionID })
         if hadRewritingAutoForSession {
             // The item the rewriter was working on got drained.
             cancelRewriterIfRunning()
-            // Start on the next .pending, if any.
-            startRewriterIfNeeded()
         }
+        onQueueChanged()
     }
 
     func dismissPlaybackError() {
@@ -445,35 +431,61 @@ final class SpeechController {
 
     private func isQueuedOrActive(messageID: String) -> Bool {
         if playbackState.activePlayback?.messageID == messageID { return true }
-        return queue.contains(where: { $0.id == messageID })
+        return pendingItems.contains(where: { $0.id == messageID })
     }
 
-    // Manual insert position: after the last manual item in the
-    // queue, AND after the committed frontier. "Committed" means any
-    // item the rewriter has already touched — .rewriting or .ready.
-    // Only .pending items are still uncommitted. Taking the max of
-    // those two bounds preserves:
-    //  - manual beats auto (manual items cluster ahead of auto tail
-    //    among uncommitted items)
-    //  - FIFO among manual clicks (new manual after previous manual)
-    //  - committed-head (never jumps a rewrite already in progress or
-    //    an item that's finished rewriting and is waiting behind
-    //    active playback)
-    private func indexForManualInsert() -> Int {
-        let committedFrontier = queue.lastIndex(where: { item in
-            if case .pending = item.rewriteState { return false }
-            return true
-        }) ?? -1
-        let lastManual = queue.lastIndex(where: { $0.source == .manual }) ?? -1
-        return max(committedFrontier + 1, lastManual + 1)
+    private func appendManual(messageID: String, sourceText: String, sessionID: String) {
+        guard currentMessageID != messageID else { return }
+        if let index = pendingItems.firstIndex(where: { $0.id == messageID }) {
+            guard pendingItems[index].source == .auto else { return }
+            // A sequence may overlap Live Speak's backlog. Claim those
+            // items in the requested sequence order instead of skipping
+            // them and leaving holes to be played later as automatic work.
+            let existing = pendingItems.remove(at: index)
+            pendingItems.append(PendingSpeechItem(
+                id: existing.id,
+                sourceText: existing.sourceText,
+                rewriteState: existing.rewriteState,
+                source: .manual,
+                sessionID: existing.sessionID
+            ))
+        } else {
+            pendingItems.append(PendingSpeechItem(
+                id: messageID,
+                sourceText: sourceText,
+                rewriteState: .pending,
+                source: .manual,
+                sessionID: sessionID
+            ))
+        }
     }
 
-    // Called after any queue mutation. Two jobs:
-    //  1. If the rewriter isn't running and there's a .pending item in
-    //     the queue, start a rewrite.
-    //  2. If activePlayback is nil and head of queue is .ready, promote
-    //     it and start the driver.
+    private func updateAutoSession() {
+        // Even with no remaining A items, an A utterance still playing
+        // (or paused) lets new A arrivals extend its run. Preparing B in
+        // the meantime must not reserve B's turn.
+        if let active = playbackState.activePlayback, active.source == .auto {
+            autoSessionID = active.sessionID
+            return
+        }
+        if let autoSessionID,
+           pendingItems.contains(where: { $0.source == .auto && $0.sessionID == autoSessionID }) {
+            return
+        }
+        autoSessionID = nil
+        // Manual playback and Hold may suspend a run, but don't select
+        // the next one speculatively. Once selected, the session keeps
+        // its turn even if its first message is still being rewritten.
+        guard playbackState.activePlayback == nil,
+              !isHoldingAutoItems,
+              !pendingItems.contains(where: { $0.source == .manual }) else { return }
+        autoSessionID = pendingItems.first(where: { $0.source == .auto })?.sessionID
+    }
+
+    // Reconcile the session at every mutation/completion before either
+    // consumer selects work; both use the same projected queue.
     private func onQueueChanged() {
+        updateAutoSession()
         startRewriterIfNeeded()
         promoteNextIfReady()
     }
@@ -484,27 +496,25 @@ final class SpeechController {
         // Reset any .rewriting item back to .pending — we cancelled
         // mid-rewrite, its result is no longer coming.
         if let oldID = rewriterTargetID,
-           let idx = queue.firstIndex(where: { $0.id == oldID }),
-           case .rewriting = queue[idx].rewriteState {
-            queue[idx].rewriteState = .pending
+           let idx = pendingItems.firstIndex(where: { $0.id == oldID }),
+           case .rewriting = pendingItems[idx].rewriteState {
+            pendingItems[idx].rewriteState = .pending
         }
         rewriterTargetID = nil
     }
 
     private func startRewriterIfNeeded() {
         guard rewriterTask == nil else { return }
-        // Held auto items are still rewritten, so releasing a hold
-        // plays immediately instead of eating a CLI round trip. They
-        // can't starve a manual Speak of the rewriter either: manual
-        // inserts land at the committed frontier, which only counts
-        // NON-pending items, so a pending auto item never sits ahead
-        // of a pending manual one.
-        guard let targetIdx = queue.firstIndex(where: { $0.rewriteState == .pending }) else {
+        // Use listening priority, including manual requests and the
+        // current session's newest arrivals. With none left to prepare,
+        // work ahead into other sessions (also while Hold is engaged).
+        guard let target = queue.first(where: { $0.rewriteState == .pending }),
+              let targetIdx = pendingItems.firstIndex(where: { $0.id == target.id }) else {
             return
         }
-        let targetID = queue[targetIdx].id
-        let sourceText = queue[targetIdx].sourceText
-        queue[targetIdx].rewriteState = .rewriting
+        let targetID = target.id
+        let sourceText = target.sourceText
+        pendingItems[targetIdx].rewriteState = .rewriting
         rewriterTargetID = targetID
 
         // Snapshot processor locally so the Task closes over the
@@ -528,34 +538,23 @@ final class SpeechController {
         rewriterTask = nil
         rewriterTargetID = nil
 
-        if let idx = queue.firstIndex(where: { $0.id == messageID }) {
-            queue[idx].rewriteState = .ready(rewritten)
+        if let idx = pendingItems.firstIndex(where: { $0.id == messageID }) {
+            pendingItems[idx].rewriteState = .ready(rewritten)
         }
 
-        // Start on the next .pending item (if any), then try promoting.
-        startRewriterIfNeeded()
-        promoteNextIfReady()
+        onQueueChanged()
     }
 
-    // Held auto items are not promotion candidates, so this scans past
-    // them rather than stopping at the literal head. That matters:
-    // during a hold the rewriter keeps working, so held auto items go
-    // .ready and become "committed," which pushes a manual Speak
-    // BEHIND them via indexForManualInsert. Head-only promotion would
-    // leave that manual message silent for the entire hold. The
-    // committed-head invariant orders items that can actually play;
-    // a gated item isn't one of them.
-    //
-    // Only the first UNGATED item is considered — we don't scan on
-    // past it for a later ready item, which would reorder playback
-    // behind the user's back. With no hold engaged that first ungated
-    // item is always index 0, i.e. exactly the old behavior.
+    // Pending/rewriting items still belong to the run: wait for the
+    // selected item rather than letting another session's ready text
+    // jump it. Manual requests play through Hold; automatic items don't.
     private func promoteNextIfReady() {
         guard playbackState.activePlayback == nil else { return }
-        guard let index = queue.firstIndex(where: { !isGated($0) }) else { return }
-        guard case let .ready(text) = queue[index].rewriteState else { return }
+        guard let item = queue.first(where: { !isGated($0) }),
+              case let .ready(text) = item.rewriteState,
+              let index = pendingItems.firstIndex(where: { $0.id == item.id }) else { return }
 
-        let item = queue.remove(at: index)
+        pendingItems.remove(at: index)
         speak(text: text, item: item)
     }
 
@@ -583,7 +582,8 @@ final class SpeechController {
             request: request,
             backend: backend,
             messageID: item.id,
-            sessionID: item.sessionID
+            sessionID: item.sessionID,
+            source: item.source
         )
 
         do {
@@ -605,7 +605,7 @@ final class SpeechController {
             playbackState = .idle
             // Failure drops the current attempt; try promoting the
             // next queued ready item instead of stranding the rest.
-            promoteNextIfReady()
+            onQueueChanged()
         }
     }
 
@@ -659,7 +659,8 @@ final class SpeechController {
     }
 
     private func clearQueueAndRewriter() {
-        queue.removeAll()
+        pendingItems.removeAll()
+        autoSessionID = nil
         cancelRewriterIfRunning()
     }
 
@@ -689,7 +690,7 @@ final class SpeechController {
         }
 
         playbackState = .idle
-        promoteNextIfReady()
+        onQueueChanged()
     }
 
     private func handleDriverEvent(_ event: SpeechDriverEvent) {

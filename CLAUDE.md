@@ -250,6 +250,34 @@ Sources/
   [TODO.md](TODO.md).
   See: [LiveSpeakToastPanel.swift](Sources/Views/LiveSpeakToastPanel.swift)
 
+- **Live Speak groups playback by session, not global message arrival.**
+  A chosen auto session keeps its run through its current audio and until
+  it has no queued messages left. New arrivals extend that run, including
+  items still pending or being rewritten. The next session has the oldest waiting
+  message. Choosing that session commits the handoff even if its first
+  rewrite is unfinished; a later arrival from the old session waits its turn.
+  There is no wait for the upstream agent to finish, grace period, run limit,
+  or alternate chronological mode. A continuously busy session can delay
+  others indefinitely: continuity is the deliberate default, and no backlog
+  is automatically discarded.
+
+  - One arrival-ordered backing collection supplies a projected playback
+    order. Preparing an item does NOT reserve its playback position. Do not
+    restore the old committed-frontier insertion rule.
+  - Pending rewrites follow the same session priority as playback, with
+    manual requests first. When the chosen session has no pending rewrite,
+    prepare other sessions opportunistically while its audio plays. Never
+    cancel an in-flight rewrite merely because priorities changed; retain
+    its result and select the highest-priority pending item next.
+  - Manual Speak requests are FIFO, ahead of queued auto work, without
+    interrupting current audio. Speak from Here remains an ordered manual
+    sequence; overlapping auto items become manual without losing their
+    rewrite state, while active/already-manual items are not duplicated.
+    After a manual detour, resume the chosen auto session if it
+    still has work. Skip removes one message; Stop clears the entire queue.
+  See: [SpeechController.swift](Sources/Services/SpeechController.swift),
+  [docs/live-speak-queue.md](docs/live-speak-queue.md).
+
 - **Hold is a gate on the auto queue, NOT a playback state.**
   `SpeechController.isHoldingAutoItems` blocks promotion of `.auto`
   (Live Speak) items only; manual Speak plays through it, engaging it
@@ -259,26 +287,17 @@ Sources/
   button would silently change meaning mid-message (pausing "that
   message," then reverting to "held" when it ended). Load-bearing
   details:
-  - **`promoteNextIfReady` scans past gated items instead of stopping
-    at the head.** The rewriter keeps running under a hold (so release
-    is instant, not a CLI round trip), which marks held auto items
-    `.ready` — i.e. "committed" — so `indexForManualInsert` puts a
-    manual Speak BEHIND them. Head-only promotion left that manual
-    message silent for the whole hold. It considers only the FIRST
-    ungated item, never scanning further for a later ready one, which
-    would reorder playback behind the user's back. With no hold
-    engaged that first ungated item is index 0, i.e. the old behavior
-    exactly. Covered by
-    `manualSpeakPlaysThroughAHoldEvenFromBehindHeldItems`.
-  - Releasing flushes the backlog in FULL, oldest first. Collapsing to
-    newest-per-session was considered and rejected — replay is
-    sometimes the point, and skip / stop already shed a stale backlog
-    cheaply.
-  - The rewriter needs no hold-aware priority: manual inserts land at
-    `max(committedFrontier + 1, lastManual + 1)` and `committedFrontier`
-    counts only NON-pending items, so a pending auto item can never
-    sit ahead of a pending manual one. An ungated-first branch was
-    written, found unreachable, and removed.
+  - Playback considers the first eligible item in projected order;
+    it never skips a pending rewrite to play a later ready item.
+    Manual priority allows Speak through even when auto items are
+    already prepared. Rewrite completion never makes an auto item
+    outrank a manual request.
+  - Rewrites continue under Hold, using the same preparation priority
+    as normal playback, so releasing a prepared backlog need not wait
+    for another CLI round trip. Release drains the backlog in FULL in
+    session-grouped order. Collapsing to newest-per-session was
+    considered and rejected — replay is sometimes the point, and
+    skip / stop already shed a stale backlog cheaply.
   - Not persisted across launches: a hold means "right now," and
     restoring it would silently muzzle the app with no event to make
     the state discoverable.

@@ -1,16 +1,8 @@
 import Foundation
 
-// An item waiting to be spoken. Lives in SpeechController's queue
-// alongside its own rewrite state, so the queue is the single source
-// of truth for "what's going to play and in what order" — including
-// the in-progress rewrite phase before the TTS engine runs.
-//
-// Earlier the app used a separate Set<MessageID> for "currently
-// rewriting" and a queue<SpeechRequest> for "ready to play," which
-// let the two diverge: a message could finish rewriting and get a
-// playback slot before an earlier-clicked message's rewrite was
-// done, producing out-of-order playback. The unified queue closes
-// that gap — queue position is the single ordering axis.
+// One message retains its rewrite state/result as scheduling priority
+// changes. SpeechController projects the listening order from these
+// items; becoming ready never independently assigns a playback slot.
 struct PendingSpeechItem: Identifiable, Equatable {
     enum RewriteState: Equatable {
         case pending         // not started yet
@@ -18,10 +10,7 @@ struct PendingSpeechItem: Identifiable, Equatable {
         case ready(String)   // rewritten text ready for the driver
     }
 
-    // How the item got into the queue. Manual items go after the last
-    // manual item on insert; auto items go at the tail. Preserves
-    // click-order among manual clicks and keeps manual priority over
-    // Live Speak arrivals.
+    // Manual items retain click order ahead of automatic session runs.
     enum Source: Equatable {
         case manual  // user clicked Speak or Speak-from-Here
         case auto    // Live Speak auto-enqueued on transcript arrival

@@ -63,57 +63,50 @@ struct SpeechControllerTests {
 
     @Test
     @MainActor
-    func manualInsertGoesAfterCommittedAndAfterLastManual() async throws {
+    func manualInsertKeepsClickOrderAheadOfAutomaticWork() async throws {
         let (controller, fakeDriver) = makeController()
 
         // m1 starts playing (manual, idle → speak).
         controller.insertManual(messageID: "m1", sourceText: "M1", sessionID: "s")
         try await waitUntil { controller.currentMessageID == "m1" }
 
-        // Live Speak queues x. The passthrough rewriter hops through
-        // Task land; by the next synchronous insert x is the committed
-        // head (being rewritten), and y hasn't started yet.
+        // Preparing x does not reserve its playback slot.
         controller.insertAuto(messageID: "x", sourceText: "X", sessionID: "s")
         controller.insertAuto(messageID: "y", sourceText: "Y", sessionID: "s")
-        // Manual click — lands AFTER the committed x (can't jump an
-        // in-flight rewrite) but AHEAD of the uncommitted y (manual
-        // beats auto among pending items).
+        // Manual clicks stay FIFO ahead of both automatic items.
         controller.insertManual(messageID: "m2", sourceText: "M2", sessionID: "s")
-        // m3 — after m2 (FIFO among manual clicks), still ahead of y.
         controller.insertManual(messageID: "m3", sourceText: "M3", sessionID: "s")
 
-        #expect(controller.queue.map(\.id) == ["x", "m2", "m3", "y"])
+        #expect(controller.queue.map(\.id) == ["m2", "m3", "x", "y"])
 
-        // When m1 finishes, x plays next — it was committed. m2 waits.
+        // Manual priority takes effect at the next message boundary.
         let m1ID = try #require(fakeDriver.startedRequests.first?.playbackID)
         fakeDriver.emit(.didFinish(m1ID))
-        try await waitUntil { controller.currentMessageID == "x" }
+        try await waitUntil { controller.currentMessageID == "m2" }
     }
 
     @Test
     @MainActor
-    func manualSequenceStaysContiguousAfterCommittedAuto() async throws {
+    func manualSequenceStaysContiguousAheadOfAutomaticWork() async throws {
         let (controller, fakeDriver) = makeController()
 
         controller.insertManual(messageID: "m1", sourceText: "M1", sessionID: "s")
         try await waitUntil { controller.currentMessageID == "m1" }
-        // Live Speak queues x — x becomes the committed head.
+        // Live Speak starts preparing x while manual audio is playing.
         controller.insertAuto(messageID: "x", sourceText: "X", sessionID: "s")
 
-        // Speak from Here on {b, c, d} — sequence goes after the
-        // committed x, stays contiguous, before anything not yet
-        // touched.
+        // Speak from Here keeps its entire block ahead of x.
         controller.insertManualSequence([
             (messageID: "b", sourceText: "B", sessionID: "s"),
             (messageID: "c", sourceText: "C", sessionID: "s"),
             (messageID: "d", sourceText: "D", sessionID: "s"),
         ])
 
-        #expect(controller.queue.map(\.id) == ["x", "b", "c", "d"])
+        #expect(controller.queue.map(\.id) == ["b", "c", "d", "x"])
 
         let m1ID = try #require(fakeDriver.startedRequests.first?.playbackID)
         fakeDriver.emit(.didFinish(m1ID))
-        try await waitUntil { controller.currentMessageID == "x" }
+        try await waitUntil { controller.currentMessageID == "b" }
     }
 
     @Test
@@ -174,51 +167,56 @@ struct SpeechControllerTests {
 
     @Test
     @MainActor
-    func manualInsertDoesNotJumpACommittedAutoRewrite() async throws {
-        // Committed-head invariant: if an auto item is already being
-        // rewritten when the user clicks Speak on a manual message,
-        // the manual lands AFTER the auto (not ahead). The auto's
-        // in-flight rewrite runs to completion; the manual waits its
-        // turn. "Once a message is in the rewriting stage, nothing
-        // will interrupt it" — the user's preferred semantics.
+    func manualInsertTakesPlaybackPriorityWithoutCancellingAutoRewrite() async throws {
+        // In-flight work finishes and is retained, but no longer pins
+        // playback order ahead of a subsequent explicit manual request.
         let processor = ControllableSpeechTextProcessor()
         let (controller, _) = makeController(processor: processor)
+        defer {
+            controller.stop()
+            processor.releaseAll()
+        }
 
         // Live Speak arrival starts rewriting.
         controller.insertAuto(messageID: "auto-1", sourceText: "Auto", sessionID: "s")
         try await waitUntil { processor.pendingCount == 1 }
         #expect(controller.status(for: "auto-1") == .rewriting)
 
-        // Manual click lands AFTER the committed auto-1.
         controller.insertManual(messageID: "manual-1", sourceText: "Manual", sessionID: "s")
-        #expect(controller.queue.map(\.id) == ["auto-1", "manual-1"])
+        #expect(controller.queue.map(\.id) == ["manual-1", "auto-1"])
 
         // Rewriter is still working on auto-1 — no new process() call
         // was issued for manual-1, and auto-1's rewrite wasn't cancelled.
         #expect(processor.pendingCount == 1)
         #expect(controller.status(for: "auto-1") == .rewriting)
+        processor.releaseNext()
+        try await waitUntil { processor.invocationCount == 2 }
+        #expect(controller.currentMessageID == nil)
+        #expect(controller.queue.last?.readyText == "Auto [processed]")
+        processor.releaseNext()
+        try await waitUntil { controller.currentMessageID == "manual-1" }
     }
 
     @Test
     @MainActor
-    func manualInsertStillJumpsUncommittedAutoItems() async throws {
-        // The committed-head rule only protects the item currently
-        // being rewritten — auto items queued behind still lose to
-        // manual clicks.
+    func manualInsertPrecedesAutomaticItemsRegardlessOfPreparation() async throws {
         let processor = ControllableSpeechTextProcessor()
         let (controller, _) = makeController(processor: processor)
+        defer {
+            controller.stop()
+            processor.releaseAll()
+        }
 
-        // auto-1 starts rewriting (committed).
+        // auto-1 starts rewriting.
         controller.insertAuto(messageID: "auto-1", sourceText: "A1", sessionID: "s")
         try await waitUntil { processor.pendingCount == 1 }
         // auto-2 arrives behind it, still .pending.
         controller.insertAuto(messageID: "auto-2", sourceText: "A2", sessionID: "s")
         #expect(controller.queue.map(\.id) == ["auto-1", "auto-2"])
 
-        // Manual click lands after the committed auto-1 but before
-        // the uncommitted auto-2.
+        // Manual click precedes both rewriting and pending auto items.
         controller.insertManual(messageID: "manual-1", sourceText: "M1", sessionID: "s")
-        #expect(controller.queue.map(\.id) == ["auto-1", "manual-1", "auto-2"])
+        #expect(controller.queue.map(\.id) == ["manual-1", "auto-1", "auto-2"])
     }
 
     // MARK: - Pause / resume / stop
@@ -304,7 +302,7 @@ struct SpeechControllerTests {
         let processor = ControllableSpeechTextProcessor()
         let (controller, _) = makeController(processor: processor)
 
-        // Insert two items; m1 starts rewriting (committed head), m2 waits.
+        // Insert two items; m1 starts rewriting, m2 waits.
         controller.insertManual(messageID: "m1", sourceText: "M1", sessionID: "s")
         try await waitUntil { processor.pendingCount == 1 }
         controller.insertManual(messageID: "m2", sourceText: "M2", sessionID: "s")
@@ -396,11 +394,9 @@ struct SpeechControllerTests {
 
     @Test
     @MainActor
-    func manualSpeakPlaysThroughAHoldEvenFromBehindHeldItems() async throws {
-        // The regression this guards: a held auto item that's already
-        // been rewritten counts as "committed," so indexForManualInsert
-        // puts the manual click BEHIND it. Head-only promotion would
-        // then leave the manual message silent for the whole hold.
+    func manualSpeakPlaysThroughAHoldWithPreparedAutoItems() async throws {
+        // Prepared automatic work must neither reserve playback nor
+        // prevent manual requests from playing through Hold.
         let (controller, _) = makeController()
         controller.isHoldingAutoItems = true
 
@@ -408,9 +404,9 @@ struct SpeechControllerTests {
         try await waitUntil { controller.queue.first?.readyText != nil }
 
         controller.insertManual(messageID: "m1", sourceText: "M1", sessionID: "s")
-        #expect(controller.queue.map(\.id) == ["a1", "m1"])
+        #expect(controller.queue.map(\.id) == ["m1", "a1"])
 
-        // m1 plays despite sitting at index 1; a1 stays held.
+        // m1 plays; a1 stays held.
         try await waitUntil { controller.currentMessageID == "m1" }
         #expect(controller.queue.map(\.id) == ["a1"])
     }

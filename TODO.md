@@ -65,10 +65,11 @@ This is a lightweight holding pen for non-urgent issues that are real enough to 
     until the amplified interruption is shown to actually bite).
   - **B — Hold / interruption gate. DONE (2026-07-30), ear-test pending.**
     `SpeechController.isHoldingAutoItems` gates `.auto` promotion only; manual Speak
-    plays through; release flushes the backlog in full, oldest first. Toolbar toggle
-    (always visible, not selection-scoped). The "N waiting" badge shipped as the
-    persistent suspended-speech chip instead — a second `LiveSpeakToastPanelPresenter`
-    panel slot covering forgotten plain pauses as well as holds, since a paused
+    plays through; release drains the full backlog in session-grouped order.
+    Toolbar toggle (always visible, not selection-scoped). The "N waiting" badge
+    shipped as the persistent suspended-speech chip instead — a second
+    `LiveSpeakToastPanelPresenter` panel slot covering forgotten plain pauses
+    as well as holds, since a paused
     `activePlayback` already blocked promotion. Dropped from the original sketch:
     the manual-Speak-auto-engages-Hold opt-in (no evidence it's wanted yet), and
     collapsing the backlog to newest-per-session (replay is sometimes the point;

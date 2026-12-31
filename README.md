@@ -23,11 +23,12 @@ every message off the screen.
   you last looked.
 
 - **Live Speak.** Switch it on for a session and new assistant messages are
-  read aloud automatically as they arrive. Turn it on for several sessions at
-  once and they share a single playback queue.
+  queued automatically. With several sessions enabled, playback stays with
+  one conversation until its queue is empty, including new messages arriving
+  while it speaks, then moves to the session with the oldest waiting message.
 
 - **Cross-session cues.** When playback crosses from one conversation to
-  another, you first hear *"From [session name]"*, so an interleaved stream
+  another, you first hear *"From [session name]"*, so a multi-session stream
   stays easy to follow. It stays silent when you're only listening to one
   session.
 
