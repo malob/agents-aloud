@@ -74,15 +74,14 @@ struct StreamingAudioPlayerTests {
     @Test
     @MainActor
     func acceleratedRateShortensWallClockPlayback() async throws {
-        // Two seconds of audio at rate 2.0 should finish in roughly
-        // one second of wall clock. The bounds discriminate the two
-        // failure modes with wide margins even under parallel-suite
-        // scheduling jitter: "rate silently not applied" takes ≥2s
-        // (upper bound 1.7s), "finished without actually playing"
-        // returns near-instantly (lower bound 0.7s).
+        // Four seconds of audio at 4x takes one second of media time plus
+        // whatever the audio device needs to start, which is 0.25s alone and
+        // up to a second with other suites playing. The bounds sit well clear
+        // of that: "rate silently not applied" takes 4s or more, "finished
+        // without actually playing" returns near-instantly.
         let player = StreamingAudioPlayer()
         let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
-        continuation.yield(silencePCM(milliseconds: 2_000))
+        continuation.yield(silencePCM(milliseconds: 4_000))
         continuation.finish()
 
         let start = ContinuousClock.now
@@ -91,7 +90,7 @@ struct StreamingAudioPlayerTests {
                 try player.play(
                     stream: stream,
                     sampleRate: 44_100,
-                    rate: 2.0,
+                    rate: 4.0,
                     onFinish: { cc.resume() },
                     onError: { cc.resume(throwing: $0) }
                 )
@@ -101,7 +100,7 @@ struct StreamingAudioPlayerTests {
         }
         let elapsed = ContinuousClock.now - start
 
-        #expect(elapsed < .seconds(1.7))
+        #expect(elapsed < .seconds(3))
         #expect(elapsed > .seconds(0.7))
     }
 
