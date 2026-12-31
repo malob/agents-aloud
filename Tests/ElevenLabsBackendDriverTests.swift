@@ -247,4 +247,41 @@ struct ElevenLabsBackendDriverTests {
         #expect(ElevenLabsBackendDriver.playbackRate(wordsPerMinute: 100) > StreamingAudioPlayer.minimumPlaybackRate)
         #expect(ElevenLabsBackendDriver.playbackRate(wordsPerMinute: 500) < StreamingAudioPlayer.maximumPlaybackRate)
     }
+
+    @Test
+    @MainActor
+    func changingTheKeyMidPlaybackLetsTheMessageFinish() async throws {
+        let client = FakeElevenLabsClient()
+        let driver = ElevenLabsBackendDriver(client: client)
+        let controller = SpeechController(
+            systemVoiceDriver: FakeSpeechBackendDriver(),
+            elevenLabsDriver: driver
+        )
+        controller.backend = .elevenLabs
+        controller.voiceIdentifierProvider = { "v1" }
+        controller.insertAuto(messageID: "m1", sourceText: "one", sessionID: "s")
+        controller.insertAuto(messageID: "m2", sourceText: "two", sessionID: "s")
+        try await waitUntil { controller.currentMessageID == "m1" }
+
+        let replacement = FakeElevenLabsClient()
+        driver.replaceClient(replacement)
+        #expect(controller.currentMessageID == "m1")
+        client.yield(silencePCM(milliseconds: 50))
+        client.finishStream()
+
+        try await waitUntil(timeout: .seconds(5)) { controller.currentMessageID == "m2" }
+        #expect(replacement.synthesizeCalls.map(\.text) == ["two"])
+        controller.stop()
+    }
+
+    @Test
+    @MainActor
+    func supersededVoiceRefreshReportsCancellation() async throws {
+        let client = FakeElevenLabsClient()
+        client.listVoicesError = URLError(.cancelled)
+        let driver = ElevenLabsBackendDriver(client: client)
+        let refresh = Task { try await driver.refreshVoices() }
+        refresh.cancel()
+        await #expect(throws: CancellationError.self) { try await refresh.value }
+    }
 }

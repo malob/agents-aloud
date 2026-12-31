@@ -88,19 +88,28 @@ final class ElevenLabsBackendDriver: SpeechBackendDriver {
             }
             logger.info("Loaded \(self.availableVoices.count, privacy: .public) ElevenLabs voices")
         } catch {
+            // A superseded refresh says nothing about the current key, and the
+            // list may already belong to its replacement.
+            guard !Task.isCancelled else { throw CancellationError() }
             logger.error("Failed to list ElevenLabs voices: \(error.localizedDescription, privacy: .public)")
             availableVoices = []
             throw error
         }
     }
 
+    // The current utterance plays out on the client it started with. Stopping
+    // it here would emit no event, and SpeechController would wait on it
+    // forever with the queue blocked behind it.
     func replaceClient(_ client: ElevenLabsClientType) {
-        stop()
         self.client = client
         availableVoices = []
     }
 
+    // With no list to check against (offline launch, failed refresh) the saved
+    // voice is trusted: it was picked from an earlier list, and refusing it
+    // would silence every message until the list loads.
     func resolveVoiceIdentifier(_ identifier: String?) -> String? {
+        if availableVoices.isEmpty { return identifier }
         if let identifier, availableVoices.contains(where: { $0.id == identifier }) {
             return identifier
         }

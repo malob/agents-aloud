@@ -1897,11 +1897,11 @@ struct AppModelTests {
         #expect(fixture.model.currentVoiceIdentifier == nil)
 
         fixture.model.preferredSpeechBackend = .elevenLabs
-        // ElevenLabs driver has no voices loaded in tests;
-        // resolveVoiceIdentifier falls back to availableVoices.first
-        // which is nil. That's the contract: a first-time user
-        // without voices loaded gets nil (and would throw
-        // noVoiceSelected at the driver).
+        // No voice list is loaded in tests, as after an offline launch:
+        // a saved voice is still used, and a first-time user without one
+        // gets nil (noVoiceSelected at the driver).
+        #expect(fixture.model.currentVoiceIdentifier == "explicit.eleven")
+        fixture.model.preferredElevenLabsVoiceID = nil
         #expect(fixture.model.currentVoiceIdentifier == nil)
     }
 
