@@ -15,7 +15,7 @@ enum ClaudeTranscriptParser {
             var messages: [TranscriptMessage] = []
             var droppedLineCount = 0
 
-            for lineSlice in rawTranscript.split(whereSeparator: \.isNewline) {
+            for lineSlice in jsonLines(in: rawTranscript) {
                 guard let data = String(lineSlice).data(using: .utf8),
                       let entry = try? decoder.decode(TranscriptLine.self, from: data) else {
                     droppedLineCount += 1
@@ -81,7 +81,7 @@ enum ClaudeTranscriptParser {
         var lastActivityAt: Date?
         var droppedLineCount = 0
 
-        for lineSlice in rawTranscript.split(whereSeparator: \.isNewline) {
+        for lineSlice in jsonLines(in: rawTranscript) {
             guard let data = String(lineSlice).data(using: .utf8),
                   let entry = try? decoder.decode(TranscriptLine.self, from: data) else {
                 droppedLineCount += 1
@@ -187,7 +187,7 @@ enum ClaudeTranscriptParser {
     static func containsVisibleMessage(_ rawTranscript: String) -> Bool {
         let decoder = JSONDecoder()
         let dateParsers = ISO8601DateParsers()
-        for lineSlice in rawTranscript.split(whereSeparator: \.isNewline) {
+        for lineSlice in jsonLines(in: rawTranscript) {
             guard let data = String(lineSlice).data(using: .utf8),
                   let entry = try? decoder.decode(TranscriptLine.self, from: data) else {
                 continue
@@ -198,6 +198,20 @@ enum ClaudeTranscriptParser {
         }
         return false
     }
+
+    // Splits on "\n" alone. Character.isNewline also matches U+2028, U+2029
+    // and U+0085, which JSON allows unescaped inside strings, so using it cut
+    // such a record in two and dropped the message.
+    private static func jsonLines(in rawTranscript: String) -> [Substring] {
+        rawTranscript.split(separator: "\n")
+    }
+
+    // Filler Claude Code records under a synthetic model when a resumed or
+    // interrupted turn needs an assistant entry. Nobody said it, so it is
+    // neither shown nor spoken. Other synthetic messages (API errors, usage
+    // limits) tell the user why a session stopped and stay visible.
+    private static let syntheticModel = "<synthetic>"
+    private static let syntheticFiller = "No response requested."
 
     private static func makeTranscriptMessage(
         from entry: TranscriptLine,
@@ -237,7 +251,8 @@ enum ClaudeTranscriptParser {
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n\n")
 
-            guard let text = joinedText.trimmedNonEmpty else {
+            guard let text = joinedText.trimmedNonEmpty,
+                  !(envelope.model == syntheticModel && text == syntheticFiller) else {
                 return nil
             }
 
@@ -376,10 +391,12 @@ private struct TranscriptEnvelope: Decodable {
     // (`end_turn`, `stop_sequence`, `max_tokens`, nil) all represent
     // model-finished states and are treated as final for display.
     let stopReason: String?
+    let model: String?
 
     enum CodingKeys: String, CodingKey {
         case role
         case content
+        case model
         case stopReason = "stop_reason"
     }
 }

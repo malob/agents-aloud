@@ -368,7 +368,9 @@ final class CodexTranscriptParser {
         body: (String) -> Void
     ) {
         guard let text = String(data: data, encoding: .utf8) else { return }
-        for line in text.split(whereSeparator: \.isNewline) {
+        // "\n" alone: Character.isNewline also matches separators such as
+        // U+2028 that JSON allows inside strings.
+        for line in text.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if !trimmed.isEmpty { body(trimmed) }
         }

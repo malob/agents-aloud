@@ -343,4 +343,35 @@ struct ClaudeTranscriptParserTests {
 
         #expect(messages.map(\.id) == ["user-1", "assistant-partial", "user-2"])
     }
+
+    @Test
+    func unicodeLineSeparatorsInsideAMessageDoNotDropIt() {
+        for separator in ["\u{2028}", "\u{2029}", "\u{85}"] {
+            let claude = """
+            {"type":"assistant","uuid":"a1","timestamp":"2026-12-31T20:00:00.000Z","sessionId":"s","message":{"role":"assistant","content":[{"type":"text","text":"before\(separator)after"}]}}
+            """
+            #expect(ClaudeTranscriptParser.parseTranscript(claude).map(\.text) == ["before\(separator)after"])
+
+            let codex = """
+            {"timestamp":"2026-12-31T20:00:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"before\(separator)after"}]}}
+            """
+            #expect(
+                CodexTranscriptParser.parseTranscript(data: Data(codex.utf8), sessionID: "s").map(\.text)
+                    == ["before\(separator)after"]
+            )
+        }
+    }
+
+    @Test
+    func syntheticFillerIsHiddenButErrorsAndQuotesOfItAreNot() {
+        func line(_ id: String, model: String, _ text: String) -> String {
+            "{\"type\":\"assistant\",\"uuid\":\"\(id)\",\"timestamp\":\"2026-12-31T20:00:00.000Z\",\"sessionId\":\"s\",\"message\":{\"role\":\"assistant\",\"model\":\"\(model)\",\"content\":[{\"type\":\"text\",\"text\":\"\(text)\"}]}}"
+        }
+        let transcript = [
+            line("filler", model: "<synthetic>", "No response requested."),
+            line("error", model: "<synthetic>", "API Error: 500"),
+            line("real", model: "claude-opus-5-6", "No response requested."),
+        ].joined(separator: "\n")
+        #expect(ClaudeTranscriptParser.parseTranscript(transcript).map(\.id) == ["error", "real"])
+    }
 }
