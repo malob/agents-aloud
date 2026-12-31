@@ -272,7 +272,8 @@ private func populateCodexStateDatabase(_ db: OpaquePointer) throws {
             archived INTEGER NOT NULL DEFAULT 0,
             agent_nickname TEXT,
             agent_role TEXT,
-            source TEXT NOT NULL
+            source TEXT NOT NULL,
+            originator TEXT
         );
 
         INSERT INTO threads (
@@ -331,6 +332,15 @@ private func populateCodexStateDatabase(_ db: OpaquePointer) throws {
                 NULL,
                 'vscode'
             );
+
+        INSERT INTO threads (
+            id, rollout_path, cwd, title, first_user_message,
+            updated_at, updated_at_ms, source, originator
+        ) VALUES (
+            'claude-code-review', '/tmp/review.jsonl', '/tmp/project',
+            'Plugin review', 'Review this diff', 5000, 5000000, 'vscode', 'Claude Code'
+        );
+        UPDATE threads SET originator = 'Codex Desktop' WHERE id = 'guardian';
         """,
         db: db
     )

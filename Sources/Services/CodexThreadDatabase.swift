@@ -216,6 +216,9 @@ final class CodexThreadDatabase: Sendable {
         // counterpart of the `claude -p` runs the Claude registry reader
         // hides: scripts and other agents start them, and Live Speak would
         // read them out as if they were conversations.
+        // `originator` catches runs Claude Code's Codex plugin starts (reviews,
+        // rescues). They go through the app server, so their source is
+        // `vscode`, the same as a conversation in the Codex app.
         // The CASE / json_valid guard keeps plain-string sources like
         // `vscode` (not valid JSON) from short-circuiting the predicate.
         // Don't drop any of these — see CodexThreadDatabaseTests.
@@ -232,6 +235,7 @@ final class CodexThreadDatabase: Sendable {
           AND agent_nickname IS NULL
           AND agent_role IS NULL
           AND source <> 'exec'
+          AND originator IS NOT 'Claude Code'
           AND CASE
                 WHEN json_valid(source) THEN json_extract(source, '$.subagent') IS NULL
                 ELSE 1

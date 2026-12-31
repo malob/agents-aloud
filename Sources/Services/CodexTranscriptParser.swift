@@ -104,13 +104,14 @@ final class CodexTranscriptParser {
                         isSubagent = true
                     }
                     // `source` can be an object with a `subagent` key, or
-                    // the string "exec" for a `codex exec` run. Neither is
-                    // user-driven, so both stay out of the sidebar.
+                    // the string "exec" for a `codex exec` run. Those, and runs
+                    // started by Claude Code's Codex plugin, aren't
+                    // user-driven, so they stay out of the sidebar.
                     if let source = p["source"] as? [String: Any],
                        source["subagent"] != nil {
                         isSubagent = true
                     }
-                    if p["source"] as? String == "exec" {
+                    if p["source"] as? String == "exec" || p["originator"] as? String == "Claude Code" {
                         isSubagent = true
                     }
                 }

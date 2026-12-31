@@ -156,7 +156,8 @@ private func makeCodexStateDatabase(
         archived INTEGER NOT NULL DEFAULT 0,
         agent_nickname TEXT,
         agent_role TEXT,
-        source TEXT NOT NULL
+        source TEXT NOT NULL,
+        originator TEXT
     );
 
     INSERT INTO threads (
