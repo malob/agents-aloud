@@ -18,13 +18,15 @@ struct ClaudeSessionRegistryTests {
         name: String? = nil,
         nameSource: String? = nil,
         hostSessionID: String? = nil,
-        status: String? = nil
+        status: String? = nil,
+        startedAt: Date = Date(),
+        fileName: String? = nil
     ) throws {
         var fields = [
             "\"pid\":\(pid)",
             "\"sessionId\":\"\(sessionID)\"",
             "\"cwd\":\"/tmp/project\"",
-            "\"startedAt\":\(Int64(Date().timeIntervalSince1970 * 1000))",
+            "\"startedAt\":\(Int64(startedAt.timeIntervalSince1970 * 1000))",
             "\"kind\":\"interactive\"",
             "\"entrypoint\":\"\(entrypoint)\"",
         ]
@@ -36,7 +38,7 @@ struct ClaudeSessionRegistryTests {
         // Keyed by sessionID, not pid: several fixtures share this test
         // process's pid, and the reader doesn't depend on filenames.
         try json.write(
-            to: directory.appendingPathComponent("\(sessionID).json", isDirectory: false),
+            to: directory.appendingPathComponent("\(fileName ?? sessionID).json", isDirectory: false),
             atomically: true,
             encoding: .utf8
         )
@@ -121,6 +123,24 @@ struct ClaudeSessionRegistryTests {
         #expect(byID["derived"]?.name == nil)
         #expect(byID["explicit"]?.name == "AI Summit co-sponsors")
         #expect(byID["future-source"]?.name == "Renamed")
+    }
+
+    @Test
+    func sessionOpenInTwoTerminalsIsListedOnce() throws {
+        let directory = try makeRegistryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let earlier = Date(timeIntervalSince1970: 1_000), later = Date(timeIntervalSince1970: 2_000)
+
+        try writeEntry(in: directory, pid: pid, sessionID: "one-busy", entrypoint: "cli", status: "busy", startedAt: earlier, fileName: "1")
+        try writeEntry(in: directory, pid: pid, sessionID: "one-busy", entrypoint: "cli", status: "idle", startedAt: later, fileName: "2")
+        try writeEntry(in: directory, pid: pid, sessionID: "both-idle", entrypoint: "cli", status: "idle", startedAt: earlier, fileName: "3")
+        try writeEntry(in: directory, pid: pid, sessionID: "both-idle", entrypoint: "cli", status: "idle", startedAt: later, fileName: "4")
+
+        let sessions = try #require(ClaudeSessionRegistry(directory: directory).loadLiveSessions())
+        #expect(sessions.map(\.sessionID).sorted() == ["both-idle", "one-busy"])
+        #expect(sessions.first { $0.sessionID == "one-busy" }?.activity == .busy)
+        #expect(sessions.first { $0.sessionID == "both-idle" }?.startedAt == later)
     }
 
     @Test

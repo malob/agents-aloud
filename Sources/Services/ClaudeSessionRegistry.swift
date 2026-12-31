@@ -108,7 +108,20 @@ struct ClaudeSessionRegistry: Sendable {
                 startedAt: Date(timeIntervalSince1970: Double(entry.startedAt) / 1000)
             ))
         }
-        return sessions
+        return Self.oneEntryPerSession(sessions)
+    }
+
+    // Resuming a session in a second terminal registers a second process for
+    // it. The sidebar needs one row per session, so the busy process wins,
+    // then the newest.
+    private static func oneEntryPerSession(_ entries: [LiveClaudeSession]) -> [LiveClaudeSession] {
+        let preferred = Dictionary(grouping: entries, by: \.sessionID).compactMapValues { entries in
+            entries.max { a, b in
+                let aBusy = a.activity == .busy, bBusy = b.activity == .busy
+                return aBusy == bBusy ? a.startedAt < b.startedAt : bBusy
+            }
+        }
+        return entries.filter { preferred[$0.sessionID] == $0 }
     }
 
     // Claude Code's mapping from a session's cwd to its directory
