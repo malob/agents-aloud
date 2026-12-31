@@ -98,6 +98,41 @@ struct TranscriptFileWatcherTests {
         #expect(recorder.failures == [.openFailed(fileName: "missing.jsonl", errorNumber: ENOENT)])
     }
 
+    @Test
+    @MainActor
+    func fileThatAppearsLaterReportsItsExistingContent() async throws {
+        // Content written before the watch succeeds produces no file event,
+        // both inside the retry window and after a reported failure.
+        let fileManager = FileManager.default
+        let temporaryDirectory = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-TranscriptFileWatcherTests-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryDirectory) }
+
+        for waitsForFailure in [false, true] {
+            let fileURL = temporaryDirectory.appendingPathComponent("late-\(waitsForFailure).jsonl", isDirectory: false)
+            let watcher = TranscriptFileWatcher()
+            defer { watcher.stop() }
+            let recorder = WatcherRecorder()
+            let watch = {
+                watcher.startWatching(
+                    fileURL: fileURL,
+                    onChange: { recorder.recordChange() },
+                    onFailure: { recorder.recordFailure($0) }
+                )
+            }
+
+            watch()
+            if waitsForFailure {
+                try await waitUntil(timeout: .seconds(3)) { !recorder.failures.isEmpty }
+            }
+            try "prompt and reply".write(to: fileURL, atomically: false, encoding: .utf8)
+            if waitsForFailure { watch() }
+
+            try await waitUntil(timeout: .seconds(3)) { recorder.changeCount > 0 }
+        }
+    }
+
     private func append(_ string: String, to fileURL: URL) throws {
         let data = try #require(string.data(using: .utf8))
         let handle = try FileHandle(forWritingTo: fileURL)

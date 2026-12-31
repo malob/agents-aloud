@@ -36,6 +36,9 @@ final class TranscriptFileWatcher: TranscriptFileWatching {
 
     private var active: ActiveWatch?
     private var retryTask: Task<Void, Never>?
+    // The file an open() last found missing. Whatever it holds by the time
+    // a watch succeeds was written unobserved.
+    private var missingFileURL: URL?
 
     func startWatching(
         fileURL: URL,
@@ -57,7 +60,8 @@ final class TranscriptFileWatcher: TranscriptFileWatching {
         fileURL: URL,
         onChange: @escaping @MainActor @Sendable () -> Void,
         onFailure: @escaping @MainActor @Sendable (TranscriptFileWatcherError) -> Void,
-        retryCount: Int = 0
+        retryCount: Int = 0,
+        isReplacement: Bool = false
     ) {
         stop()
 
@@ -70,6 +74,9 @@ final class TranscriptFileWatcher: TranscriptFileWatching {
             // appearing. Three tries at 100ms covers that race; anything
             // persistent after 300ms is a real missing-file and surfaces
             // via onFailure.
+            if openErrorNumber == ENOENT {
+                missingFileURL = fileURL
+            }
             if openErrorNumber == ENOENT, retryCount < 3 {
                 retryTask = Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(100))
@@ -109,7 +116,8 @@ final class TranscriptFileWatcher: TranscriptFileWatching {
                 self.armWatcher(
                     fileURL: fileURL,
                     onChange: onChange,
-                    onFailure: onFailure
+                    onFailure: onFailure,
+                    isReplacement: true
                 )
                 return
             }
@@ -122,6 +130,14 @@ final class TranscriptFileWatcher: TranscriptFileWatching {
         source.resume()
 
         active = ActiveWatch(url: fileURL, source: source)
+
+        // A file that just appeared or replaced the watched one already has
+        // content no event will announce.
+        let wasMissing = missingFileURL == fileURL
+        missingFileURL = nil
+        if wasMissing || isReplacement {
+            onChange()
+        }
     }
 
     func stop() {

@@ -1220,6 +1220,11 @@ final class AppModel {
     // load are spoken. For a brand-new session the first load lands
     // before any assistant reply exists (the user's prompt creates the
     // JSONL), seeding an empty set, so the first reply still speaks.
+    // When the transcript doesn't exist yet that first load can lose the
+    // race: the watcher only re-arms on the next poll, and a quick reply is
+    // on disk by then and would be seeded silently. So those sessions are
+    // seeded here, with the frontier at session start to keep any history
+    // copied in by a resume or fork quiet.
     private func autoEnableLiveSpeak(for newcomers: [SessionSummary]) {
         guard hasBaselinedSessionList else {
             hasBaselinedSessionList = true
@@ -1230,6 +1235,12 @@ final class AppModel {
         let toEnable = newcomers.filter { !liveReadSessionIDs.contains($0.id) }
         guard !toEnable.isEmpty else { return }
 
+        for session in toEnable
+        where knownAssistantMessageIDsBySession[session.id] == nil
+            && !FileManager.default.fileExists(atPath: session.transcriptURL.path) {
+            knownAssistantMessageIDsBySession[session.id] = []
+            assistantTimestampFrontierBySession[session.id] = session.modifiedAt ?? Date()
+        }
         liveReadSessionIDs.formUnion(toEnable.map(\.id))
         for session in toEnable {
             logger.info("Auto-enabled Live Speak for new session \(session.id, privacy: .public)")

@@ -2032,10 +2032,11 @@ struct AppModelTests {
         }
 
         let liveReadWatcher = FakeTranscriptFileWatcher()
+        let fakeDriver = FakeSpeechBackendDriver()
         let model = AppModel(
             storageService: ClaudeStorageService(projectsRoot: projectsRoot),
             codexStorageService: sandboxedCodexStorageService(),
-            speechController: SpeechController(),
+            speechController: SpeechController(systemVoiceDriver: fakeDriver),
             userDefaults: userDefaults,
             selectedTranscriptWatcher: FakeTranscriptFileWatcher(),
             liveReadWatcherFactory: { liveReadWatcher },
@@ -2060,10 +2061,27 @@ struct AppModelTests {
         // the watcher's rename-race retries run out.
         liveReadWatcher.emitFailure(.openFailed(fileName: "fresh-session.jsonl", errorNumber: ENOENT))
 
-        // The next refresh pass re-creates the watcher.
+        // Prompt and first reply both land before the next refresh, along
+        // with history a fork would copy in.
+        let projectDirectory = projectsRoot.appendingPathComponent("-tmp-somewhere", isDirectory: true)
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func line(_ id: String, _ role: String, secondsFromNow: TimeInterval) -> String {
+            let timestamp = formatter.string(from: Date().addingTimeInterval(secondsFromNow))
+            return "{\"type\":\"\(role)\",\"uuid\":\"\(id)\",\"timestamp\":\"\(timestamp)\",\"sessionId\":\"fresh-session\",\"message\":{\"role\":\"\(role)\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"\(id)\"}]}}\n"
+        }
+        try (line("copied-history", "assistant", secondsFromNow: -3600)
+            + line("prompt", "user", secondsFromNow: 1)
+            + line("first-reply", "assistant", secondsFromNow: 2))
+            .write(to: projectDirectory.appendingPathComponent("fresh-session.jsonl"), atomically: true, encoding: .utf8)
+
+        // The next refresh pass re-creates the watcher and speaks the reply.
         await model.refreshSessions()
         #expect(model.liveReadSessionIDs == ["fresh-session"])
         #expect(liveReadWatcher.startCount == 2)
+        try await waitUntil { !fakeDriver.startedRequests.isEmpty }
+        #expect(fakeDriver.startedRequests.map(\.messageID) == ["first-reply"])
     }
 
     @Test
