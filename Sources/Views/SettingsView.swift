@@ -325,7 +325,7 @@ private struct RewriterSettingsTab: View {
 
             Toggle("Fast mode", isOn: $model.codexCLIFastModeEnabled)
 
-            Text("Runs supported models at about 1.5× speed. GPT-5.6 and GPT-5.5 use 2.5× the Standard ChatGPT credits while Fast is enabled.")
+            Text("Asks for priority processing, which uses more of your ChatGPT credits. In our last comparison it saved well under a second per message on GPT-6 Luna.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

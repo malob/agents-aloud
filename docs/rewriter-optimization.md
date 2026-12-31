@@ -9,10 +9,20 @@ production wiring. This document is the starting point if the work resumes.
 - The Codex option in Settings uses `CodexCLISpeechProcessor`. It starts a new
   `codex exec --json` process for each eligible message; there is no persistent
   Codex process in the shipping path.
-- New preferences default to GPT-5.6 Luna, low reasoning, low verbosity, and
-  Standard service tier. Existing valid preferences are preserved. Retired
-  Spark model preferences migrate to Luna and the migration is persisted.
-  Terra and GPT-5.5 remain selectable.
+- New preferences default to GPT-6 Luna, low reasoning, low verbosity, and
+  Standard service tier. GPT-5.6 Luna stays selectable. Preferences for models
+  Codex no longer serves (Spark, GPT-5.5, GPT-5.6 Terra) migrate to the default
+  and the migration is persisted.
+- The 2026-12-31 comparison behind that default ran both models over the eight
+  fixtures twice at the shipping settings. GPT-6 Luna completed 16 of 16 at a
+  4.5 s median. GPT-5.6 Luna completed 13; three calls hit the 60 s timeout and
+  three more came within a few seconds of it, and it stalled the same way in
+  Fast mode. The lexical checks flagged GPT-6 Luna slightly more often, but on
+  reading, the flagged passages kept their facts and differed in phrasing.
+  Rerun it with `CodexCLISpeechEvalTests/emitModelComparison`.
+- A failed rewrite is reported: the source text is spoken and a floating notice
+  gives the reason, once per run of failures. Empty and over-length input is
+  passed through on purpose and isn't reported.
 - Fast mode is a persisted, explicit opt-in in Settings > Rewriter. It sends
   `service_tier="fast"`; Standard omits that override. Recheck the current
   provider's availability and credit rate before changing the UI's cost copy.

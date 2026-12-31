@@ -231,7 +231,7 @@ struct CodexAppServerSpeechProcessorTests {
         model_catalog_path=''
 
         if [ "$1" = 'debug' ] && [ "$2" = 'models' ] && [ "$3" = '--bundled' ]; then
-            /usr/bin/printf '%s\n' '{"models":[{"slug":"gpt-5.6-luna","base_instructions":"coding instructions","model_messages":{},"tool_mode":"code_mode_only","apply_patch_tool_type":"freeform"}]}'
+            /usr/bin/printf '%s\n' '{"models":[{"slug":"\(CodexCLIModel.defaultValue.rawValue)","base_instructions":"coding instructions","model_messages":{},"tool_mode":"code_mode_only","apply_patch_tool_type":"freeform"}]}'
             exit 0
         fi
 
@@ -287,7 +287,7 @@ struct CodexAppServerSpeechProcessorTests {
                 *'"method":"thread/start"'*)
                     thread_count=$((thread_count + 1))
                     /usr/bin/printf '{"method":"thread/started","params":{"thread":{"id":"thread-%s"}}}\n' "$thread_count"
-                    /usr/bin/printf '{"id":%s,"result":{"thread":{"id":"thread-%s","sessionId":"session-%s","forkedFromId":null,"parentThreadId":null,"preview":"","modelProvider":"openai","createdAt":0,"updatedAt":0,"status":{"type":"idle"},"ephemeral":true,"path":null,"cwd":"%s","projectId":null,"cliVersion":"0.149.1","source":"appServer","turns":[]},"model":"gpt-5.6-luna","modelProvider":"openai","serviceTier":"default","cwd":"%s","instructionSources":[],"approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false},"reasoningEffort":"low"}}\n' "$request_id" "$thread_count" "$thread_count" "$current_directory" "$current_directory"
+                    /usr/bin/printf '{"id":%s,"result":{"thread":{"id":"thread-%s","sessionId":"session-%s","forkedFromId":null,"parentThreadId":null,"preview":"","modelProvider":"openai","createdAt":0,"updatedAt":0,"status":{"type":"idle"},"ephemeral":true,"path":null,"cwd":"%s","projectId":null,"cliVersion":"0.149.1","source":"appServer","turns":[]},"model":"\(CodexCLIModel.defaultValue.rawValue)","modelProvider":"openai","serviceTier":"default","cwd":"%s","instructionSources":[],"approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false},"reasoningEffort":"low"}}\n' "$request_id" "$thread_count" "$thread_count" "$current_directory" "$current_directory"
                     ;;
                 *'"method":"turn/start"'*)
                     /usr/bin/printf '{"id":%s,"result":{"turn":{"id":"turn-%s","status":"inProgress","items":[],"itemsView":"full","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}\n' "$request_id" "$thread_count"

@@ -2124,7 +2124,7 @@ struct AppModelTests {
         let fixture = try makeTestAppModel()
         defer { fixture.cleanup() }
 
-        #expect(fixture.model.codexCLIModel == .gpt56Luna)
+        #expect(fixture.model.codexCLIModel == .gpt6Luna)
         #expect(fixture.model.codexCLIEffort == .low)
         #expect(fixture.model.codexCLIVerbosity == .low)
         #expect(!fixture.model.codexCLIFastModeEnabled)
@@ -2146,21 +2146,21 @@ struct AppModelTests {
 
     @Test
     @MainActor
-    func retiredSparkPreferenceMigratesToLunaAndPersists() throws {
-        let fixture = try makeTestAppModel(configureUserDefaults: { userDefaults in
-            userDefaults.set(
-                CodexCLIModel.retiredSparkRawValue,
-                forKey: "codexCLIModel"
-            )
-        })
-        defer { fixture.cleanup() }
+    func retiredCodexModelPreferencesMigrateToTheDefaultAndPersist() throws {
+        #expect(!CodexCLIModel.retiredRawValues.isEmpty)
+        for retired in CodexCLIModel.retiredRawValues {
+            let fixture = try makeTestAppModel(configureUserDefaults: { userDefaults in
+                userDefaults.set(retired, forKey: "codexCLIModel")
+            })
+            defer { fixture.cleanup() }
 
-        #expect(CodexCLIModel(rawValue: CodexCLIModel.retiredSparkRawValue) == nil)
-        #expect(fixture.model.codexCLIModel == .gpt56Luna)
-        #expect(
-            fixture.userDefaults.string(forKey: "codexCLIModel")
-                == CodexCLIModel.gpt56Luna.rawValue
-        )
+            #expect(CodexCLIModel(rawValue: retired) == nil)
+            #expect(fixture.model.codexCLIModel == .defaultValue)
+            #expect(
+                fixture.userDefaults.string(forKey: "codexCLIModel")
+                    == CodexCLIModel.defaultValue.rawValue
+            )
+        }
     }
 
     // MARK: - Fixtures

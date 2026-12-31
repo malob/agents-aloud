@@ -652,22 +652,12 @@ final class AppModel {
             claudeCLIEffort = .medium
         }
 
-        // Codex CLI prefs. Spark was retired after its separate usage
-        // cap caused repeated silent passthroughs. Persist its one-way
-        // migration so a later launch cannot re-interpret the stale
-        // raw value differently.
+        // Codex CLI prefs. A retired model fails every rewrite, so a saved
+        // preference for one is replaced for good.
         let codexModelRaw = userDefaults.string(forKey: Self.codexCLIModelKey)
-        if let codexModelRaw,
-           let model = CodexCLIModel(rawValue: codexModelRaw) {
-            codexCLIModel = model
-        } else {
-            codexCLIModel = .defaultValue
-            if codexModelRaw == CodexCLIModel.retiredSparkRawValue {
-                userDefaults.set(
-                    CodexCLIModel.defaultValue.rawValue,
-                    forKey: Self.codexCLIModelKey
-                )
-            }
+        codexCLIModel = codexModelRaw.flatMap(CodexCLIModel.init(rawValue:)) ?? .defaultValue
+        if let codexModelRaw, CodexCLIModel.retiredRawValues.contains(codexModelRaw) {
+            userDefaults.set(CodexCLIModel.defaultValue.rawValue, forKey: Self.codexCLIModelKey)
         }
 
         if let effortRaw = userDefaults.string(forKey: Self.codexCLIEffortKey),

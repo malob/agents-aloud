@@ -306,9 +306,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
 
     init(
         instructions: String = SpeechRewriterInstructions.defaultText,
-        // Defaults mirror CodexCLIModel and the strict 2026-08 eval:
-        // Luna at low effort / low verbosity was complete across three
-        // consecutive runs and tied Terra's latency at a lower credit rate.
+        // Defaults mirror the enums, which record the eval behind each choice.
         model: String = CodexCLIModel.defaultValue.cliArgument,
         effort: String = CodexCLIEffort.defaultValue.cliArgument,
         verbosity: String = CodexCLIVerbosity.defaultValue.cliArgument,

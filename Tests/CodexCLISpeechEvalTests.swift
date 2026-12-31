@@ -249,6 +249,76 @@ struct CodexCLISpeechEvalTests {
         #expect(results.allSatisfy { $0.failedQualityChecks.isEmpty })
     }
 
+    // Quality gate for the model picker: every offered model against every
+    // fixture at the shipping settings, two samples each. The lanes run side
+    // by side, so latencies compare models under equal load and aren't
+    // absolute numbers.
+    @Test(.enabled(if: isEvalEnabled))
+    func emitModelComparison() async throws {
+        guard CodexCLISpeechProcessor.isAvailable else {
+            Issue.record("codex CLI not found on PATH")
+            return
+        }
+        struct Sample: Sendable {
+            let model: String
+            let fixture: String
+            let round: Int
+            let milliseconds: Double
+            let passed: Int
+            let total: Int
+            let failures: [String]
+            let wasRewritten: Bool
+            let output: String
+        }
+
+        let samples = await withTaskGroup(of: [Sample].self) { group in
+            for model in CodexCLIModel.allCases.map(\.cliArgument) {
+                for round in 1...2 {
+                    group.addTask {
+                        let processor = CodexCLISpeechProcessor(model: model)
+                        var lane: [Sample] = []
+                        for fixture in Self.comparisonFixtures {
+                            let start = ContinuousClock.now
+                            let result = await processor.processForEvaluation(text: fixture.input)
+                            let quality = Self.assessQuality(output: result.text, fixture: fixture)
+                            lane.append(Sample(
+                                model: model,
+                                fixture: fixture.name,
+                                round: round,
+                                milliseconds: Self.durationMs(ContinuousClock.now - start),
+                                passed: quality.passed,
+                                total: quality.total,
+                                failures: quality.failures,
+                                wasRewritten: result.wasRewritten,
+                                output: result.text
+                            ))
+                        }
+                        return lane
+                    }
+                }
+            }
+            return await group.reduce(into: [Sample]()) { $0 += $1 }
+        }
+
+        var markdown = "# Codex speech rewriter: model comparison\n\nRun at: \(Date().formatted())\n\n"
+        markdown += "| Model | Rewritten | Checks passed | Median latency |\n|---|---|---|---|\n"
+        for model in CodexCLIModel.allCases.map(\.cliArgument) {
+            let own = samples.filter { $0.model == model }
+            let passed = own.map(\.passed).reduce(0, +)
+            let total = own.map(\.total).reduce(0, +)
+            let latency = Self.formatMilliseconds(Self.median(own.map(\.milliseconds)))
+            markdown += "| \(model) | \(own.filter(\.wasRewritten).count)/\(own.count) | \(passed)/\(total) | \(latency) |\n"
+        }
+        for sample in samples.sorted(by: { ($0.fixture, $0.model, $0.round) < ($1.fixture, $1.model, $1.round) }) {
+            markdown += "\n## \(sample.fixture): \(sample.model) #\(sample.round) (\(Int(sample.milliseconds)) ms)\n\n"
+            markdown += sample.failures.isEmpty ? "" : "**Flags:** \(sample.failures.joined(separator: "; "))\n\n"
+            markdown += "```\n\(sample.output)\n```\n"
+        }
+        let outputURL = try resolveOutputURL(name: "codex-eval-models")
+        try markdown.write(to: outputURL, atomically: true, encoding: .utf8)
+        print("Eval output: \(outputURL.path)")
+    }
+
     @Test(.enabled(if: isEvalEnabled))
     func emitMatrixComparisonEval() async throws {
         guard CodexCLISpeechProcessor.isAvailable else {
