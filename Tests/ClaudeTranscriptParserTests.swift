@@ -374,4 +374,26 @@ struct ClaudeTranscriptParserTests {
         ].joined(separator: "\n")
         #expect(ClaudeTranscriptParser.parseTranscript(transcript).map(\.id) == ["error", "real"])
     }
+
+    @Test
+    func systemRemindersAreRemovedFromPromptsButPastedTagsStay() throws {
+        func prompt(_ content: Any) throws -> [String] {
+            let record: [String: Any] = [
+                "type": "user", "uuid": "u", "timestamp": "2026-12-31T20:00:00.000Z", "sessionId": "s",
+                "message": ["role": "user", "content": content],
+            ]
+            let line = String(decoding: try JSONSerialization.data(withJSONObject: record), as: UTF8.self)
+            return ClaudeTranscriptParser.parseTranscript(line).map(\.text)
+        }
+        let reminder = "<system-reminder>\nInjected.\n</system-reminder>"
+
+        #expect(try prompt("\(reminder)\n\(reminder)\nFix the bug") == ["Fix the bug"])
+        #expect(try prompt([["type": "text", "text": reminder], ["type": "text", "text": "Fix the bug"]]) == ["Fix the bug"])
+        #expect(try prompt([["type": "text", "text": "Fix the bug"], ["type": "text", "text": reminder]]) == ["Fix the bug"])
+        // Nothing the user wrote, so no row at all.
+        #expect(try prompt(reminder) == [])
+        #expect(try prompt("Why do I see \(reminder) here?") == ["Why do I see \(reminder) here?"])
+        #expect(try prompt("<system-reminder>never closed") == ["<system-reminder>never closed"])
+        #expect(try prompt("  spaced prompt") == ["spaced prompt"])
+    }
 }

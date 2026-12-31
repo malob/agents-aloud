@@ -130,7 +130,7 @@ enum ClaudeTranscriptParser {
                entry.type == "user",
                entry.isMeta != true,
                entry.message?.role == "user",
-               let prompt = entry.message?.content.plainText?.trimmedNonEmpty {
+               let prompt = entry.message?.content.plainUserText?.trimmedNonEmpty {
                 firstPrompt = prompt
             }
         }
@@ -437,10 +437,14 @@ private enum TranscriptContent: Decodable {
         }
     }
 
+    // What the user typed. Claude Code puts `<system-reminder>` blocks in the
+    // same record, ahead of the prompt or as content blocks of their own;
+    // those are dropped. Tags further into the text stay, since the user may
+    // have pasted them.
     var plainUserText: String? {
         switch self {
         case let .string(value):
-            return value
+            return Self.droppingLeadingReminders(value)
         case let .items(items):
             // Image-bearing user prompts arrive as a content array
             // (text block(s) + image block(s)) instead of a bare
@@ -451,12 +455,24 @@ private enum TranscriptContent: Decodable {
             let text = items
                 .filter { $0.type == "text" }
                 .compactMap(\.text)
+                .map(Self.droppingLeadingReminders)
+                .filter { !$0.isEmpty }
                 .joined(separator: "\n\n")
                 .trimmed
             return text.isEmpty ? nil : text
         case .unsupported:
             return nil
         }
+    }
+
+    private static func droppingLeadingReminders(_ text: String) -> String {
+        var rest = text[...]
+        while let start = rest.firstIndex(where: { !$0.isWhitespace }),
+              rest[start...].hasPrefix("<system-reminder>"),
+              let end = rest.range(of: "</system-reminder>") {
+            rest = rest[end.upperBound...]
+        }
+        return rest.startIndex == text.startIndex ? text : String(rest).trimmed
     }
 
     var assistantTextSegments: [String] {
