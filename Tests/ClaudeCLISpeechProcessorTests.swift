@@ -125,6 +125,18 @@ struct ClaudeCLISpeechProcessorTests {
         #expect(result == "non-empty")
     }
 
+    @Test
+    func onlyRealFailuresCarryAReason() async {
+        let missing = ClaudeCLISpeechProcessor(binaryLocator: { nil })
+        #expect(await missing.rewrite(text: "text").failure != nil)
+        #expect(await missing.rewrite(text: "  ").failure == nil)
+
+        let exitsWithError = ClaudeCLISpeechProcessor(binaryLocator: { URL(fileURLWithPath: "/usr/bin/false") })
+        let rewrite = await exitsWithError.rewrite(text: "text")
+        #expect(rewrite.text == "text")
+        #expect(rewrite.failure != nil)
+    }
+
     // MARK: - Children that misbehave
 
     private func withFakeCLI(

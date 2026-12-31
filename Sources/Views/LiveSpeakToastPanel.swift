@@ -23,9 +23,9 @@ import SwiftUI
 //    activation in the same way.
 @MainActor
 final class LiveSpeakToastPanelPresenter: LiveSpeakToastPresenting {
-    private struct Toast {
-        let session: SessionSummary
-        let onTurnOff: @MainActor () -> Void
+    private enum Toast {
+        case autoEnabled(SessionSummary, onTurnOff: @MainActor () -> Void)
+        case rewriteFailed(reason: String)
     }
 
     // One toast at a time; later arrivals queue behind the current
@@ -49,7 +49,15 @@ final class LiveSpeakToastPanelPresenter: LiveSpeakToastPresenting {
         for session: SessionSummary,
         onTurnOff: @escaping @MainActor () -> Void
     ) {
-        pending.append(Toast(session: session, onTurnOff: onTurnOff))
+        enqueue(.autoEnabled(session, onTurnOff: onTurnOff))
+    }
+
+    func presentRewriteFailureToast(reason: String) {
+        enqueue(.rewriteFailed(reason: reason))
+    }
+
+    private func enqueue(_ toast: Toast) {
+        pending.append(toast)
         if currentPanel == nil {
             showNext()
         }
@@ -109,7 +117,7 @@ final class LiveSpeakToastPanelPresenter: LiveSpeakToastPresenting {
         layoutPanels()
         panel.orderFrontRegardless()
         logger.info(
-            "Toast shown session=\(toast.session.id, privacy: .public) frame=\(String(describing: panel.frame), privacy: .public) screen=\(self.targetScreen()?.localizedName ?? "nil", privacy: .public) visible=\(panel.isVisible, privacy: .public)"
+            "Toast shown frame=\(String(describing: panel.frame), privacy: .public) screen=\(self.targetScreen()?.localizedName ?? "nil", privacy: .public) visible=\(panel.isVisible, privacy: .public)"
         )
 
         dismissTask = Task { [weak self] in
@@ -159,16 +167,20 @@ final class LiveSpeakToastPanelPresenter: LiveSpeakToastPresenting {
     private func makePanel(for toast: Toast) -> NSPanel {
         let panel = makeFloatingPanel()
 
-        let view = LiveSpeakToastView(
-            session: toast.session,
-            onTurnOff: { [weak self] in
-                toast.onTurnOff()
-                self?.dismissCurrent()
-            },
-            onDismiss: { [weak self] in
-                self?.dismissCurrent()
-            }
-        )
+        let onDismiss: () -> Void = { [weak self] in self?.dismissCurrent() }
+        let view: AnyView = switch toast {
+        case let .autoEnabled(session, onTurnOff):
+            AnyView(LiveSpeakToastView(
+                session: session,
+                onTurnOff: {
+                    onTurnOff()
+                    onDismiss()
+                },
+                onDismiss: onDismiss
+            ))
+        case let .rewriteFailed(reason):
+            AnyView(RewriteFailureToastView(reason: reason, onDismiss: onDismiss))
+        }
         let hosting = NSHostingView(rootView: view)
         panel.contentView = hosting
         panel.setContentSize(hosting.fittingSize)
@@ -308,6 +320,44 @@ struct LiveSpeakToastView: View {
 
             Button("Turn Off", action: onTurnOff)
                 .buttonStyle(.bordered)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+// The rewriter failed, so what's playing is the message as written. Without
+// this the only symptom is speech full of Markdown and URLs.
+struct RewriteFailureToastView: View {
+    let reason: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "text.badge.xmark")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Reading messages as written")
+                    .font(.headline)
+                Text("The speech rewriter failed: \(reason)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+                    .frame(width: 280, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")

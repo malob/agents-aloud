@@ -46,6 +46,11 @@ private final class LiveSpeakToastPresenterSpy: LiveSpeakToastPresenting {
         turnOffActions.append(onTurnOff)
     }
 
+    private(set) var rewriteFailures: [String] = []
+    func presentRewriteFailureToast(reason: String) {
+        rewriteFailures.append(reason)
+    }
+
     // Only the latest state matters for assertions — the model pushes
     // on every queue change, so a full history would be mostly noise.
     private(set) var suspendedSpeechState: SuspendedSpeechState?
@@ -1903,6 +1908,31 @@ struct AppModelTests {
         #expect(fixture.model.currentVoiceIdentifier == "explicit.eleven")
         fixture.model.preferredElevenLabsVoiceID = nil
         #expect(fixture.model.currentVoiceIdentifier == nil)
+    }
+
+    @Test
+    @MainActor
+    func rewriteFailuresAreReportedOncePerStreak() async throws {
+        struct ScriptedProcessor: SpeechTextProcessor {
+            func process(text: String) async -> String { text }
+            func rewrite(text: String) async -> SpeechRewrite {
+                SpeechRewrite(text: text, failure: text.hasPrefix("bad") ? "No luck." : nil)
+            }
+        }
+        let fixture = try makeTestAppModel(speechTextProcessor: ScriptedProcessor())
+        defer { fixture.cleanup() }
+        let spy = LiveSpeakToastPresenterSpy()
+        fixture.model.toastPresenter = spy
+        let controller = fixture.model.speechController
+
+        for (id, text) in [("1", "bad"), ("2", "bad"), ("3", "good"), ("4", "bad")] {
+            controller.insertAuto(messageID: id, sourceText: text, sessionID: "s")
+        }
+        try await waitUntil { controller.queue.allSatisfy { $0.readyText != nil } && controller.currentMessageID == "1" }
+
+        // Failed rewrites are still spoken, from the source text.
+        #expect(controller.queue.map(\.readyText) == ["bad", "good", "bad"])
+        #expect(spy.rewriteFailures == ["No luck.", "No luck."])
     }
 
     // MARK: - Suspended-speech chip

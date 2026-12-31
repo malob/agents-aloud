@@ -151,40 +151,44 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     }
 
     func process(text: String) async -> String {
+        await rewrite(text: text).text
+    }
+
+    func rewrite(text: String) async -> SpeechRewrite {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return text }
+        guard !trimmed.isEmpty else { return SpeechRewrite(text: text) }
         guard text.count <= Self.maxInputChars else {
             Self.logger.debug("Skipping CLI rewrite: input too long (\(text.count, privacy: .public) chars)")
-            return text
+            return SpeechRewrite(text: text)
         }
 
         guard let binaryURL = binaryURLProvider() else {
             Self.logger.debug("claude CLI not found on PATH; passthrough")
-            return text
+            return SpeechRewrite(text: text, failure: "The claude command wasn't found.")
         }
 
         let start = CFAbsoluteTimeGetCurrent()
         let result = await runSubprocess(binaryURL: binaryURL, input: text)
+        let failure: String? = if case let .failure(error) = result { error.reason } else { nil }
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
         Self.logger.info(
-            "claude CLI rewrite: \(text.count, privacy: .public) chars in \(elapsedMs, format: .fixed(precision: 0), privacy: .public)ms effort=\(self.effort ?? "default", privacy: .public) (\(result == nil ? "passthrough" : "rewritten", privacy: .public))"
+            "claude CLI rewrite: \(text.count, privacy: .public) chars in \(elapsedMs, format: .fixed(precision: 0), privacy: .public)ms effort=\(self.effort ?? "default", privacy: .public) (\(failure != nil ? "passthrough" : "rewritten", privacy: .public))"
         )
-        return result ?? text
+        return SpeechRewrite(text: (try? result.get()) ?? text, failure: failure)
     }
 
     // MARK: - Subprocess
 
     // Runs the CLI with the plugin-pattern environment + flags. Returns
-    // nil on any failure (nonzero exit, empty stdout, timeout, IO
-    // error, task cancellation). Caller should treat nil as
-    // "passthrough."
+    // a reason on any failure (nonzero exit, empty stdout, timeout, IO
+    // error, task cancellation), which callers treat as passthrough.
     //
     // Cancellation: wraps the work in withTaskCancellationHandler so
     // that if the outer Task is cancelled (user hit Stop, switched
     // session, etc.) the subprocess is terminated synchronously from
     // the cancellation handler. Without this the `claude` subprocess
     // runs to completion or the 60s timeout regardless of user intent.
-    private func runSubprocess(binaryURL: URL, input: String) async -> String? {
+    private func runSubprocess(binaryURL: URL, input: String) async -> Result<String, SpeechRewriteError> {
         let processBox = ProcessBox()
 
         return await withTaskCancellationHandler {
@@ -215,7 +219,11 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         model: String,
         instructions: String,
         effort: String?
-    ) async -> String? {
+    ) async -> Result<String, SpeechRewriteError> {
+        func failed(_ reason: String) -> Result<String, SpeechRewriteError> {
+            .failure(SpeechRewriteError(reason: reason))
+        }
+
         let process = processBox.process
         process.executableURL = binaryURL
         var arguments: [String] = [
@@ -259,7 +267,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         // launches anyway.
         if processBox.isCancelled {
             detachReaders()
-            return nil
+            return failed("Cancelled.")
         }
 
         do {
@@ -267,7 +275,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         } catch {
             detachReaders()
             Self.logger.error("Failed to launch claude CLI: \(error.localizedDescription, privacy: .public)")
-            return nil
+            return failed("Claude couldn't be started.")
         }
 
         // Post-launch re-check — the cancellation handler may have
@@ -276,7 +284,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         if processBox.isCancelled {
             ChildProcess.terminateThenKill(process)
             detachReaders()
-            return nil
+            return failed("Cancelled.")
         }
 
         // Write the input to stdin and close so the CLI gets EOF.
@@ -288,14 +296,16 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             detachReaders()
             Self.logger.error("Failed to write to claude stdin: \(error.localizedDescription, privacy: .public)")
             ChildProcess.terminateThenKill(process)
-            return nil
+            return failed("Claude exited before reading the message.")
         }
 
         // Enforce timeout: kill the process if it hasn't exited.
+        let didTimeOut = Mutex(false)
         let timeoutTask = Task {
             try? await Task.sleep(for: Self.subprocessTimeout)
             if process.isRunning {
                 Self.logger.error("claude CLI exceeded \(Self.subprocessTimeout) timeout; terminating")
+                didTimeOut.withLock { $0 = true }
                 ChildProcess.terminateThenKill(process)
             }
         }
@@ -311,15 +321,15 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             Self.logger.error(
                 "claude CLI exited \(process.terminationStatus, privacy: .public): \(stderrString, privacy: .public)"
             )
-            return nil
+            return failed(didTimeOut.withLock { $0 } ? "Claude took longer than a minute." : "Claude exited with an error (status \(process.terminationStatus)).")
         }
 
         guard let text = String(data: output, encoding: .utf8) else {
             Self.logger.error("claude CLI stdout not valid UTF-8")
-            return nil
+            return failed("Claude returned unreadable output.")
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        return trimmed.isEmpty ? failed("Claude returned nothing.") : .success(trimmed)
     }
 
     // MARK: - Binary discovery

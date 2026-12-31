@@ -4,14 +4,6 @@ This is a lightweight holding pen for non-urgent issues that are real enough to 
 
 ## Known Bugs
 
-- **Rewriter failures silently fall back to source text.** A failed CLI call
-  can therefore make TTS read raw Markdown/URLs with no user-visible explanation.
-  Add an explicit rewrite outcome and a non-disruptive failure indicator; do
-  not infer failure from unchanged text, since already-speech-ready input can
-  validly remain unchanged. Distinguish failure, intentional bypass, and user
-  cancellation. Parked, not implemented in the optimization checkpoint. See
-  [the rewriter handoff](docs/rewriter-optimization.md#known-limits-and-resuming-work).
-
 - Toolbar chrome can remain transparent after hiding and showing the sidebar.
   - Repro: select a session, hide the sidebar from the toolbar, then show it again.
   - Expected: reopened sidebar state restores the original unified toolbar material and separator.

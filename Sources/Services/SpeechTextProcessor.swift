@@ -12,6 +12,28 @@ import Foundation
 // replacement for the input.
 protocol SpeechTextProcessor: Sendable {
     func process(text: String) async -> String
+
+    // Same work, but tells a failed rewrite apart from text that was left
+    // alone on purpose. Comparing input with output can't: a message that
+    // already reads well comes back unchanged.
+    func rewrite(text: String) async -> SpeechRewrite
+}
+
+struct SpeechRewrite: Sendable, Equatable {
+    // What to speak: the rewrite, or the source text if there isn't one.
+    let text: String
+    // Why the rewrite failed, in words for the user. nil otherwise.
+    var failure: String?
+}
+
+struct SpeechRewriteError: Error {
+    let reason: String
+}
+
+extension SpeechTextProcessor {
+    func rewrite(text: String) async -> SpeechRewrite {
+        SpeechRewrite(text: await process(text: text))
+    }
 }
 
 // Identity processor: returns input unchanged. The default until the

@@ -277,4 +277,26 @@ struct CodexCLISpeechProcessorTests {
             exitedURL: exitedURL
         )
     }
+
+    @Test
+    func failureReasonsReadAsSentences() {
+        let body = #"{"type":"error","status":400,"error":{"message":"The model is not supported."}}"#
+        #expect(CodexCLISpeechProcessor.failureReason(fromTurnError: body) == "The model is not supported.")
+        #expect(CodexCLISpeechProcessor.failureReason(fromTurnError: "Usage limit reached") == "Usage limit reached")
+        #expect(CodexCLISpeechProcessor.failureReason(fromTurnError: nil) == "Codex reported an error.")
+    }
+
+    @Test
+    func onlyRealFailuresCarryAReason() async {
+        let missing = CodexCLISpeechProcessor(binaryLocator: { nil })
+        #expect(await missing.rewrite(text: "text").failure != nil)
+        // Left alone on purpose, so nothing to report.
+        #expect(await missing.rewrite(text: "  ").failure == nil)
+        #expect(await missing.rewrite(text: String(repeating: "x", count: 9_000)).failure == nil)
+
+        let exitsWithError = CodexCLISpeechProcessor(binaryLocator: { URL(fileURLWithPath: "/usr/bin/false") })
+        let rewrite = await exitsWithError.rewrite(text: "text")
+        #expect(rewrite.text == "text")
+        #expect(rewrite.failure != nil)
+    }
 }

@@ -100,6 +100,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         let text: String
         let wasRewritten: Bool
         let metrics: Metrics?
+        var failure: String?
     }
 
     // Same pipe-drain rationale as Claude's processor: macOS pipe
@@ -278,6 +279,8 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     private struct SubprocessResult: Sendable {
         let output: String?
         let metrics: Metrics?
+        // Only read when there is no output.
+        var failure = "Codex didn't return a rewrite."
     }
 
     // Mirror of Claude's cap. Oversize messages still risk model-side
@@ -335,6 +338,11 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         await processForEvaluation(text: text).text
     }
 
+    func rewrite(text: String) async -> SpeechRewrite {
+        let result = await processForEvaluation(text: text)
+        return SpeechRewrite(text: result.text, failure: result.failure)
+    }
+
     // Internal measurement surface used by the hosted eval harness.
     // Production callers continue through SpeechTextProcessor's String-
     // only contract.
@@ -350,7 +358,12 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
 
         guard let binaryURL = binaryURLProvider() else {
             Self.logger.debug("codex CLI not found on PATH; passthrough")
-            return EvaluationResult(text: text, wasRewritten: false, metrics: nil)
+            return EvaluationResult(
+                text: text,
+                wasRewritten: false,
+                metrics: nil,
+                failure: "The codex command wasn't found."
+            )
         }
 
         let callStartUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
@@ -367,7 +380,8 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         return EvaluationResult(
             text: result.output ?? text,
             wasRewritten: result.output != nil,
-            metrics: result.metrics
+            metrics: result.metrics,
+            failure: result.output == nil ? result.failure : nil
         )
     }
 
@@ -701,7 +715,11 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                 if let message {
                     Self.logger.error("codex JSON turn failed: \(message, privacy: .public)")
                 }
-                return SubprocessResult(output: nil, metrics: metrics)
+                return SubprocessResult(
+                    output: nil,
+                    metrics: metrics,
+                    failure: failureReason(fromTurnError: message)
+                )
             }
         }
 
@@ -768,7 +786,8 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                     processExitUptimeNanoseconds: exitUptimeNanoseconds,
                     returnUptimeNanoseconds: returnUptimeNanoseconds,
                     completionSource: .jsonTerminalEvent
-                )
+                ),
+                failure: failureReason(fromTurnError: message)
             )
         }
 
@@ -790,7 +809,13 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         }
 
         logProcessFailure(resources)
-        return SubprocessResult(output: nil, metrics: nil)
+        return SubprocessResult(
+            output: nil,
+            metrics: nil,
+            failure: waitResult == .timedOut
+                ? "Codex took longer than a minute."
+                : "Codex exited without finishing (status \(resources.process.terminationStatus))."
+        )
     }
 
     private static func makeJSONMetrics(
@@ -859,6 +884,14 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
 
     private static func milliseconds(from start: UInt64, to end: UInt64) -> Double {
         Double(end - start) / 1_000_000
+    }
+
+    // `turn.failed` carries either plain text or the API's JSON error body.
+    static func failureReason(fromTurnError message: String?) -> String {
+        guard let message = message?.trimmedNonEmpty else { return "Codex reported an error." }
+        let body = try? JSONSerialization.jsonObject(with: Data(message.utf8)) as? [String: Any]
+        let detail = (body?["error"] as? [String: Any])?["message"] as? String
+        return String((detail ?? message).prefix(200))
     }
 
     private static func readOutputFile(_ url: URL) -> String? {

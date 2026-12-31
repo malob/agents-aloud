@@ -13,6 +13,9 @@ protocol LiveSpeakToastPresenting: AnyObject {
         onTurnOff: @escaping @MainActor () -> Void
     )
 
+    // Messages are being read as written because the rewriter is failing.
+    func presentRewriteFailureToast(reason: String)
+
     // The persistent "speech is suspended and messages are stacking
     // up" chip. Unlike the auto-enabled toast this doesn't self-
     // dismiss — its whole job is to still be there ten minutes later
@@ -709,6 +712,10 @@ final class AppModel {
         // several live sources would leave the first message anonymous.
         speechController.shouldAttributeFirstUtteranceProvider = { [weak self] in
             (self?.liveReadSessionIDs.count ?? 0) > 1
+        }
+
+        speechController.rewriteFailureHandler = { [weak self] reason in
+            self?.toastPresenter?.presentRewriteFailureToast(reason: reason)
         }
 
         // Bridge speech-controller state into the macOS Now Playing

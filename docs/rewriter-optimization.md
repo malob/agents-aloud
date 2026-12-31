@@ -202,21 +202,17 @@ Inspect protocol failures separately from semantic/lexical flags. The archived
 
 Nothing below is required to keep using the current optimization:
 
-1. **Visible failure path:** source-text fallback is still silent in the UI.
-   Introduce an explicit outcome distinguishing rewrite success, deliberate
-   bypass, failure, and cancellation; unchanged text is not proof of failure.
-   Show a non-disruptive explanation when raw source is read after an error.
-2. **If revisiting App Server:** record `codex --version`, recheck its generated
+1. **If revisiting App Server:** record `codex --version`, recheck its generated
    schema (`codex app-server generate-json-schema --help`) and model catalog,
    then rerun the local lifecycle/isolation tests before hosted smoke tests.
    Preserve no-tool execution and subscription auth. Qualify refresh, exit,
    reconnection, and version mismatch behavior before wiring Settings/AppModel.
-3. **If revisiting replacement instructions:** preserve exact action verbs,
+2. **If revisiting replacement instructions:** preserve exact action verbs,
    command basenames, and meaningful URL identifiers, then repeat each fixture
    at least three times with counterbalanced order. Keep the exec-JSON prompt
    backend as a control. Record call-to-turn-start overhead explicitly and
    compare cold/warm runs of the same inputs before claiming a persistence win.
-4. **Deferred by choice:** progressive TTS, raw Responses API/API-key support,
+3. **Deferred by choice:** progressive TTS, raw Responses API/API-key support,
    and conservative local bypass/Markdown cleanup. No need to re-open these
    merely to finish the App Server experiment. The local bypass idea is also
    recorded in [TODO.md](../TODO.md).

@@ -89,6 +89,12 @@ final class SpeechController {
     // the first message anonymous.
     @ObservationIgnored var shouldAttributeFirstUtteranceProvider: @MainActor () -> Bool = { false }
 
+    // Told why when a rewrite fails and its message will be read as written,
+    // Markdown and all. Only the first failure in a row is reported: a broken
+    // rewriter fails on every message, and one notice says so.
+    @ObservationIgnored var rewriteFailureHandler: @MainActor (String) -> Void = { _ in }
+    @ObservationIgnored private var isRewriterFailing = false
+
     // The session whose message was last sent to a driver. Drives the
     // attribution cue: a new item whose sessionID differs from this
     // gets a "From <label>." preamble. nil at the start of a stream
@@ -208,6 +214,7 @@ final class SpeechController {
     // new processor when their turn comes up.
     func setSpeechTextProcessor(_ processor: any SpeechTextProcessor) {
         speechTextProcessor = processor
+        isRewriterFailing = false
     }
 
     var isSpeaking: Bool { playbackState.isSpeaking }
@@ -549,15 +556,15 @@ final class SpeechController {
         // mid-rewrite (the in-flight call continues with the old one).
         let processor = speechTextProcessor
         rewriterTask = Task { [weak self] in
-            let rewritten = await processor.process(text: sourceText)
+            let rewrite = await processor.rewrite(text: sourceText)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                self?.handleRewriteResult(messageID: targetID, rewritten: rewritten)
+                self?.handleRewriteResult(messageID: targetID, rewrite: rewrite)
             }
         }
     }
 
-    private func handleRewriteResult(messageID: String, rewritten: String) {
+    private func handleRewriteResult(messageID: String, rewrite: SpeechRewrite) {
         // Only accept the result if this was still our target (didn't
         // get cancelled + retargeted to a different item between the
         // completion and this callback).
@@ -566,8 +573,13 @@ final class SpeechController {
         rewriterTargetID = nil
 
         if let idx = pendingItems.firstIndex(where: { $0.id == messageID }) {
-            pendingItems[idx].rewriteState = .ready(rewritten)
+            pendingItems[idx].rewriteState = .ready(rewrite.text)
         }
+
+        if let failure = rewrite.failure, !isRewriterFailing {
+            rewriteFailureHandler(failure)
+        }
+        isRewriterFailing = rewrite.failure != nil
 
         onQueueChanged()
     }
