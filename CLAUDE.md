@@ -25,7 +25,7 @@ Sources/
 │   ├── ClaudeSessionRegistry     reads ~/.claude/sessions/ (live CLI processes; sidebar source)
 │   ├── ClaudeStorageService      actor; summarizes live sessions' JSONL (walk fallback), mtime/size-cached
 │   ├── ClaudeTranscriptParser    nonisolated; Claude JSONL → TranscriptMessage[]
-│   ├── CodexStorageService       actor; reads ~/.codex/sessions/, mtime-cached
+│   ├── CodexStorageService       actor; reads ~/.codex/sessions/, backward + incremental loads
 │   ├── CodexThreadDatabase       SQLite session index reader; freshest root/sqlite state_5.sqlite under ~/.codex/
 │   ├── CodexTranscriptParser     nonisolated; Codex rollout JSONL → TranscriptMessage[]
 │   ├── TranscriptFileWatcher     DispatchSource on the selected file + retry on ENOENT
@@ -38,11 +38,12 @@ Sources/
 │   ├── CodexExecJSONStream       incremental JSONL parser; completed turn before process exit
 │   ├── CodexAppServerSpeechProcessor parked persistent-process prototype; not wired into AppModel
 │   ├── CodexLeanModelCatalog     prototype-only tool metadata isolation
+│   ├── ChildProcessSupport       shared SIGPIPE / kill / pipe-draining rules for say, claude, codex
 │   └── NowPlayingCoordinator     MPNowPlayingInfoCenter + media-key bridge
 ├── Stores/
 │   └── AppModel          @MainActor @Observable; top-level coordinator
 ├── Views/                SwiftUI; one file per screen + SourceBrandIcon helper
-└── Support/              KeychainStorage, PerfLog, TranscriptTailReader, small extensions
+└── Support/              KeychainStorage, PerfLog, TranscriptTailReader, BackwardLineReader, small extensions
 ```
 
 ## Load-bearing decisions (don't re-derive these)
@@ -55,9 +56,11 @@ Sources/
   integrations read it without modifying or migrating the upstream stores.
 
 - **Codex speech rewriting uses per-message `exec --json`, not App Server.**
-  New preferences default to GPT-5.6 Luna / low reasoning / low verbosity /
-  Standard; Fast is an explicit Settings opt-in, and retired Spark preferences
-  migrate to Luna. The shipping processor keeps the speech rubric in the prompt
+  New preferences default to GPT-6 Luna / low reasoning / low verbosity /
+  Standard; Fast is an explicit Settings opt-in. Models Codex stops serving
+  leave the picker and saved preferences for them migrate to the default, since
+  an unservable model fails every rewrite. A failed rewrite speaks the source
+  text and shows one notice per run of failures. The shipping processor keeps the speech rubric in the prompt
   argument and returns the completed agent message only after successful
   `turn.completed`, while a bounded background reaper owns process teardown.
   The 2026-08-25 fixture run measured roughly 0.5 seconds saved in that teardown
@@ -136,6 +139,17 @@ Sources/
   See: [CodexThreadDatabase.swift](Sources/Services/CodexThreadDatabase.swift),
   [CodexStorageService.swift](Sources/Services/CodexStorageService.swift)
 
+- **Automated runs are not conversations.** `codex exec` threads
+  (`source = 'exec'`) and headless `claude -p` runs stay out of the sidebar,
+  because auto Live Speak would read them aloud. For Claude, `entrypoint` alone
+  isn't enough: see the registry facts below.
+
+- **A failed load is not an empty list.** Sidebar refreshes run one at a time
+  and are never cancelled once started; a source that throws keeps its last
+  known sessions. Treating failure as "no sessions" purges Live Speak and read
+  state, and the next pass auto-enables Live Speak on everything as new. This
+  shipped: overlapping registry events cancelled each other's refreshes.
+
 - **No sidebar floor, no padding — sparse is correct.** The old
   minimum-5 floor padded quiet periods with stale relics (seen in the
   wild as five ancient Codex sessions at the bottom of the sidebar);
@@ -170,9 +184,12 @@ Sources/
     `kind: "interactive"`. This app's own rewriter spawns
     `claude --print` per message — without the sdk-cli exclusion the
     sidebar flashes a phantom session on every rewrite.
-  - Terminal `/name` lands in the entry's `name`; desktop-app names
-    do NOT propagate (the desktop entry has no name field). Fall back
-    to transcript-derived titles.
+  - `entrypoint` is inherited through the environment, so `claude -p` started
+    inside a desktop session also claims "claude-desktop". Sessions the app
+    really hosts carry `hostSessionId`; those children don't (CLI 2.1.358,
+    2026-12).
+  - Terminal `/name` and desktop-app titles both land in the entry's
+    `name`. Unnamed sessions fall back to transcript-derived titles.
   - Since CLI 2.1.19x (2026-07) `name` is auto-populated for EVERY
     session with a derived slug ("malos-23") tagged
     `nameSource: "derived"`; explicit `/name` entries omit
@@ -226,7 +243,9 @@ Sources/
   prompt), live-read watchers self-heal: terminal ENOENT drops the
   watcher from the pool and `reconcileLiveReadWatchers` — called on
   EVERY refreshSessions pass, not just the selected branch — re-arms
-  it on the 5 s cadence. Without that re-arm the watcher died once
+  it on the 5 s cadence. A quick first reply can land inside that gap, so a
+  session with no transcript at enable time is seeded empty right then, with
+  its frontier at session start. Without that re-arm the watcher died once
   and the auto-enabled session never spoke (caught in live
   verification, 2026-07-03).
   See: [AppModel.swift](Sources/Stores/AppModel.swift)
@@ -317,10 +336,16 @@ Sources/
     app-activated.
   See: [SpeechController.swift](Sources/Services/SpeechController.swift)
 
+- **Playback failures that would repeat stop the queue; they don't burn
+  it.** Network, key, quota or voice errors, two failures in a row, or a
+  failure while paused put the message back and set
+  `SpeechController.playbackSuspension`; a lone bad message is skipped.
+  Drivers classify through `SpeechPlaybackFailure`.
+  See: [docs/live-speak-queue.md](docs/live-speak-queue.md)
+
 - **The suspended-speech chip is gated on a NON-EMPTY QUEUE, not just
-  on being suspended.** It renders when
-  `(isPaused || isHoldingAutoItems) && queue.count >= 1`, covering
-  both causes with one indicator — a forgotten plain pause already
+  on being suspended.** It renders when speech is paused, held, or stopped by
+  a failure and `queue.count >= 1`, covering every cause with one indicator — a forgotten plain pause already
   accumulated a silent backlog before Hold existed, because a paused
   `activePlayback` blocks promotion. Persistent, no auto-dismiss:
   the failure it exists to catch is pausing, getting absorbed, and
@@ -334,7 +359,7 @@ Sources/
     entire session. Read the state into a local BEFORE the optional
     chain. Caught by
     `suspendedSpeechChipAppearsOnlyOnceSomethingIsWaiting`.
-  - `suspendedSpeechState` reads all three inputs unconditionally
+  - `suspendedSpeechState` reads all its inputs unconditionally
     before its `guard`, because those reads ARE the observation
     subscription — short-circuiting one silently stops the chip
     updating on that property.
@@ -454,10 +479,13 @@ Sources/
   what's now on disk guards the fast path; mismatch → full reparse.
 
 - **Transcripts hold a rolling window of 10 or 50 messages depending
-  on the intermediate-message filter, never the full JSONL.** Cold
+  on the intermediate-message filter, never the full JSONL.** Claude cold
   loads tail-read in widening chunks (256 KB initial, doubles on
-  miss) until they have enough post-filter messages — the whole file
-  is never parsed regardless of session length. The filter is
+  miss) until they have enough post-filter messages. Codex can't: real
+  rollouts reach 11 GB, with the last 50 messages spread over 1.7 GB, and
+  widening took 47 s and 17 GB of RAM. It walks lines backward with bounded
+  memory, skips decoding lines that can't be messages, and settles for fewer
+  messages after 256 MB. The filter is
   controlled by `AppModel.showOnlyFinalAssistantMessages` (default
   FALSE — the full stream is the first-run experience; final-only is
   opt-in): when on, assistant messages with `stop_reason == "tool_use"`
@@ -618,7 +646,8 @@ Sources/
   the TTFB — and completion is a boundary-time observer at the
   end-of-media time, which is media-time based and therefore
   inherently "played back, not consumed" as well as rate- and
-  pause-aware. If 2.3× speech still disappoints by ear, the
+  pause-aware. AVFoundation sometimes never fires that observer, which
+  wedges the queue, so a slow poll of the same clock backs it up. If 2.3× speech still disappoints by ear, the
   escalation path is Signalsmith Stretch (MIT, C++ interop) inside
   the same player surface.
   See: [StreamingAudioPlayer.swift](Sources/Services/StreamingAudioPlayer.swift)
@@ -663,7 +692,9 @@ Sources/
   `--debug`, `--logs`, `--telemetry`, `--verify`.
 - **Tests:** `swift test`. `waitUntil` (in `Tests/TestHelpers.swift`)
   beats fixed `Task.sleep` for "wait for an async side effect"
-  scenarios. Test targets are scoped per service / driver / store;
+  scenarios. Give tests `InMemoryUserDefaults`, never a named suite:
+  cfprefsd recreates deleted suite plists, which littered
+  `~/Library/Preferences`. Test targets are scoped per service / driver / store;
   add new tests next to the closest existing suite. Run one suite
   with `swift test --filter ClaudeStorageServiceTests` (or any
   suite name). Storage-layer tests follow the temp-directory-fixture
