@@ -105,7 +105,18 @@ actor ClaudeStorageService {
         try await PerfLog.time("Storage.loadSessionsLive") {
             var summaries: [SessionSummary] = []
             for live in liveSessions {
-                summaries.append(try await summaryForLiveSession(live))
+                do {
+                    summaries.append(try await summaryForLiveSession(live))
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    // One unreadable or just-deleted transcript mustn't take
+                    // every other live session down with it.
+                    logger.error(
+                        "Summarizing live session \(live.sessionID, privacy: .public) failed: \(error.localizedDescription, privacy: .public)"
+                    )
+                    summaries.append(fallbackSummary(for: live))
+                }
             }
             return summaries.sorted {
                 ($0.modifiedAt ?? .distantPast) > ($1.modifiedAt ?? .distantPast)
@@ -113,13 +124,34 @@ actor ClaudeStorageService {
         }
     }
 
-    private func summaryForLiveSession(_ live: LiveClaudeSession) async throws -> SessionSummary {
-        let expectedURL = projectsRoot
+    // Last good summary for a session whose transcript can't be read right
+    // now, else a row built from the registry entry alone.
+    private func fallbackSummary(for live: LiveClaudeSession) -> SessionSummary {
+        let transcriptURL = expectedTranscriptURL(for: live)
+        let cached = sessionSummaryCache[transcriptURL.path]?.summary
+        return SessionSummary(
+            id: live.sessionID,
+            summary: live.name ?? cached?.summary ?? "New session",
+            firstPrompt: cached?.firstPrompt,
+            modifiedAt: cached?.modifiedAt ?? live.startedAt,
+            lastActivityAt: cached?.lastActivityAt,
+            projectPath: cached?.projectPath ?? live.cwd,
+            transcriptURL: transcriptURL,
+            liveness: Self.liveness(for: live)
+        )
+    }
+
+    private func expectedTranscriptURL(for live: LiveClaudeSession) -> URL {
+        projectsRoot
             .appendingPathComponent(
                 ClaudeSessionRegistry.projectDirectoryName(forCWD: live.cwd),
                 isDirectory: true
             )
             .appendingPathComponent("\(live.sessionID).jsonl", isDirectory: false)
+    }
+
+    private func summaryForLiveSession(_ live: LiveClaudeSession) async throws -> SessionSummary {
+        let expectedURL = expectedTranscriptURL(for: live)
 
         // The munged-cwd guess can miss (the registry reports the
         // process cwd, which can drift from where the transcript was

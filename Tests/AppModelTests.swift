@@ -448,6 +448,84 @@ struct AppModelTests {
         #expect(model.errorMessage == nil)
     }
 
+    @Test
+    @MainActor
+    func interruptedClaudeLoadKeepsSessionsAndLiveSpeakChoices() async throws {
+        // Two ways a Claude load used to fail while Codex still produced a
+        // row: the refresh was cancelled mid-read, and one transcript was
+        // unreadable. Either one dropped every Claude session, and the next
+        // pass auto-enabled Live Speak on them as "new".
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-AppModelTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+        let cwd = "/Users/demo/project"
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent(
+            ClaudeSessionRegistry.projectDirectoryName(forCWD: cwd),
+            isDirectory: true
+        )
+        let registryDirectory = temporaryRoot.appendingPathComponent("registry", isDirectory: true)
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: registryDirectory, withIntermediateDirectories: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("live-session.jsonl", isDirectory: false)
+        try fourMessageTranscript
+            .replacingOccurrences(of: "session-1", with: "live-session")
+            .write(to: transcriptURL, atomically: true, encoding: .utf8)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        try "{\"pid\":\(pid),\"sessionId\":\"live-session\",\"cwd\":\"\(cwd)\",\"startedAt\":\(Int64(Date().timeIntervalSince1970 * 1000)),\"kind\":\"interactive\",\"entrypoint\":\"cli\",\"status\":\"busy\"}"
+            .write(to: registryDirectory.appendingPathComponent("\(pid).json"), atomically: true, encoding: .utf8)
+        let codexDBPath = temporaryRoot.appendingPathComponent("codex-state.sqlite", isDirectory: false)
+        try makeCodexStateDatabase(at: codexDBPath, threads: [(id: "codex-thread-1", updatedAt: Date())])
+        let missingCodexRoot = temporaryRoot.appendingPathComponent("missing-codex-sessions", isDirectory: true)
+
+        let model = AppModel(
+            storageService: ClaudeStorageService(projectsRoot: projectsRoot),
+            codexStorageService: CodexStorageService(
+                sessionsRoot: missingCodexRoot,
+                archivedSessionsRoot: missingCodexRoot,
+                threadDatabase: CodexThreadDatabase(path: codexDBPath)
+            ),
+            speechController: SpeechController(systemVoiceDriver: FakeSpeechBackendDriver()),
+            userDefaults: InMemoryUserDefaults(),
+            selectedTranscriptWatcher: FakeTranscriptFileWatcher(),
+            liveReadWatcherFactory: { FakeTranscriptFileWatcher() },
+            liveSessionRegistry: ClaudeSessionRegistry(directory: registryDirectory),
+            keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
+        )
+        let spy = LiveSpeakToastPresenterSpy()
+        model.toastPresenter = spy
+        model.autoLiveSpeakNewSessions = true
+        await model.start()
+        let everySession: Set<String> = ["live-session", "codex-thread-1"]
+        #expect(Set(model.sessions.map(\.id)) == everySession)
+
+        // A new mtime forces a real read instead of a summary-cache hit.
+        for offset in 1...3 {
+            try fileManager.setAttributes(
+                [.modificationDate: Date().addingTimeInterval(Double(offset))],
+                ofItemAtPath: transcriptURL.path
+            )
+            let refresh = Task { await model.refreshSessions() }
+            refresh.cancel()
+            await refresh.value
+            #expect(Set(model.sessions.map(\.id)) == everySession)
+        }
+
+        try fileManager.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(10), .posixPermissions: 0],
+            ofItemAtPath: transcriptURL.path
+        )
+        await model.refreshSessions()
+        #expect(Set(model.sessions.map(\.id)) == everySession)
+
+        try fileManager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: transcriptURL.path)
+        await model.refreshSessions()
+        #expect(Set(model.sessions.map(\.id)) == everySession)
+        #expect(model.liveReadSessionIDs.isEmpty)
+        #expect(spy.presentedSessions.isEmpty)
+    }
+
     // MARK: - Live-session registry
 
     @Test

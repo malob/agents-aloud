@@ -1042,7 +1042,34 @@ final class AppModel {
 
     // Internal (not private) so tests can drive a sidebar refresh
     // directly instead of waiting out the 5s poll tick.
+    //
+    // One refresh runs at a time, in a task of its own. A request that lands
+    // mid-refresh gets a second pass rather than cancelling the first:
+    // cancellation surfaces as a Claude load failure, so a registry event
+    // arriving during a load would otherwise break it.
     func refreshSessions() async {
+        if let sessionsRefreshInFlight {
+            sessionsRefreshRequestedAgain = true
+            await sessionsRefreshInFlight.value
+            return
+        }
+
+        let refresh = Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                sessionsRefreshRequestedAgain = false
+                await performSessionsRefresh()
+            } while sessionsRefreshRequestedAgain
+            sessionsRefreshInFlight = nil
+        }
+        sessionsRefreshInFlight = refresh
+        await refresh.value
+    }
+
+    @ObservationIgnored private var sessionsRefreshInFlight: Task<Void, Never>?
+    @ObservationIgnored private var sessionsRefreshRequestedAgain = false
+
+    private func performSessionsRefresh() async {
         let existingSessions = sessionsState.sessions
 
         // The Claude side is live-only: the sidebar shows conversations
@@ -1077,10 +1104,18 @@ final class AppModel {
         var aggregated: [SessionSummary] = []
         var failures: [(source: TranscriptSource, error: Error)] = []
 
+        // A source that fails to load keeps the sessions it last had. Treating
+        // failure as "no sessions" would purge their Live Speak and read state
+        // below, and the next successful pass would then see every one of them
+        // as a newcomer and auto-enable Live Speak on it.
         do {
             aggregated.append(contentsOf: try await claudeTask)
         } catch {
             failures.append((.claude, error))
+            let liveIDs = liveSessions.map { Set($0.map(\.sessionID)) }
+            aggregated.append(contentsOf: existingSessions.filter {
+                $0.source == .claude && (liveIDs?.contains($0.id) ?? true)
+            })
             logger.error("Claude storage load failed: \(error.localizedDescription, privacy: .public)")
         }
 
@@ -1088,6 +1123,7 @@ final class AppModel {
             aggregated.append(contentsOf: try await codexTask)
         } catch {
             failures.append((.codex, error))
+            aggregated.append(contentsOf: existingSessions.filter { $0.source == .codex })
             logger.error("Codex storage load failed: \(error.localizedDescription, privacy: .public)")
         }
 
