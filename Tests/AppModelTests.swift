@@ -180,11 +180,9 @@ private struct TestAppModelFixture {
     let fakeDriver: FakeSpeechBackendDriver
     let projectsRoot: URL
     let temporaryRoot: URL
-    let userDefaultsSuite: String
     let userDefaults: UserDefaults
 
     func cleanup() {
-        removeDefaultsSuite(userDefaultsSuite)
         try? FileManager.default.removeItem(at: temporaryRoot)
     }
 }
@@ -207,8 +205,7 @@ private func makeTestAppModel(
         try contents.write(to: transcriptURL, atomically: true, encoding: .utf8)
     }
 
-    let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-    let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+    let userDefaults = InMemoryUserDefaults()
     configureUserDefaults(userDefaults)
     let watcher = FakeTranscriptFileWatcher()
     let liveReadWatcher = FakeTranscriptFileWatcher()
@@ -256,7 +253,6 @@ private func makeTestAppModel(
         fakeDriver: fakeDriver,
         projectsRoot: projectsRoot,
         temporaryRoot: temporaryRoot,
-        userDefaultsSuite: defaultsSuiteName,
         userDefaults: userDefaults
     )
 }
@@ -280,13 +276,11 @@ struct AppModelTests {
         let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
         let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
         let watcher = FakeTranscriptFileWatcher()
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
 
         try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
         try initialTranscript.write(to: transcriptURL, atomically: true, encoding: .utf8)
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -343,13 +337,11 @@ struct AppModelTests {
         let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
         let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
         let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
 
         try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
         try initialTranscript.write(to: transcriptURL, atomically: true, encoding: .utf8)
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -393,10 +385,8 @@ struct AppModelTests {
         // Never created — ClaudeStorageService throws on the missing
         // directory, and the sandboxed Codex service returns [].
         let projectsRoot = temporaryRoot.appendingPathComponent("missing-projects", isDirectory: true)
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -432,10 +422,8 @@ struct AppModelTests {
         let codexDBPath = temporaryRoot.appendingPathComponent("codex-state.sqlite", isDirectory: false)
         try makeCodexStateDatabase(at: codexDBPath, threads: [(id: "codex-thread-1", updatedAt: Date())])
         let missingCodexRoot = temporaryRoot.appendingPathComponent("missing-codex-sessions", isDirectory: true)
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -497,10 +485,8 @@ struct AppModelTests {
         let entry = "{\"pid\":\(pid),\"sessionId\":\"live-session\",\"cwd\":\"\(liveCWD)\",\"startedAt\":\(Int64(Date().timeIntervalSince1970 * 1000)),\"kind\":\"interactive\",\"entrypoint\":\"cli\",\"name\":\"Registry name wins\",\"status\":\"busy\"}"
         try entry.write(to: registryDirectory.appendingPathComponent("\(pid).json"), atomically: true, encoding: .utf8)
 
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -539,10 +525,8 @@ struct AppModelTests {
         let entry = "{\"pid\":\(pid),\"sessionId\":\"fresh-session\",\"cwd\":\"/tmp/somewhere\",\"startedAt\":\(Int64(Date().timeIntervalSince1970 * 1000)),\"kind\":\"interactive\",\"entrypoint\":\"cli\",\"status\":\"idle\"}"
         try entry.write(to: registryDirectory.appendingPathComponent("\(pid).json"), atomically: true, encoding: .utf8)
 
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -579,10 +563,8 @@ struct AppModelTests {
         let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
         let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
         try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -638,10 +620,8 @@ struct AppModelTests {
         let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
         let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
         try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -903,8 +883,7 @@ struct AppModelTests {
         try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
         try fourMessageTranscript.write(to: transcriptURL, atomically: true, encoding: .utf8)
 
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
         let watcher = FakeTranscriptFileWatcher()
         let fakeDriver = FakeSpeechBackendDriver(
             availableVoices: [SpeechVoiceOption(id: "system.voice", name: "System", language: "en-US")]
@@ -920,7 +899,6 @@ struct AppModelTests {
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -985,8 +963,7 @@ struct AppModelTests {
         }
         try transcript.write(to: transcriptURL, atomically: true, encoding: .utf8)
 
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
         let watcher = FakeTranscriptFileWatcher()
         let fakeDriver = FakeSpeechBackendDriver(
             availableVoices: [SpeechVoiceOption(id: "system.voice", name: "System", language: "en-US")]
@@ -1002,7 +979,6 @@ struct AppModelTests {
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -1067,8 +1043,7 @@ struct AppModelTests {
         """
         try initialContent.write(to: transcriptURL, atomically: true, encoding: .utf8)
 
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
         let watcher = FakeTranscriptFileWatcher()
         let fakeDriver = FakeSpeechBackendDriver(
             availableVoices: [SpeechVoiceOption(id: "system.voice", name: "System", language: "en-US")]
@@ -1084,7 +1059,6 @@ struct AppModelTests {
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -1384,8 +1358,7 @@ struct AppModelTests {
 
         """.write(to: sessionB, atomically: true, encoding: .utf8)
 
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
         let selectedWatcher = FakeTranscriptFileWatcher()
         let liveReadWatcher = FakeTranscriptFileWatcher()
         let fakeDriver = FakeSpeechBackendDriver(
@@ -1403,7 +1376,6 @@ struct AppModelTests {
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -1462,8 +1434,7 @@ struct AppModelTests {
 
         """.write(to: sessionB, atomically: true, encoding: .utf8)
 
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
         let selectedWatcher = FakeTranscriptFileWatcher()
         let liveReadWatcher = FakeTranscriptFileWatcher()
         let fakeDriver = FakeSpeechBackendDriver(
@@ -1481,7 +1452,6 @@ struct AppModelTests {
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -1686,8 +1656,7 @@ struct AppModelTests {
         """
         try initialContent.write(to: transcriptURL, atomically: true, encoding: .utf8)
 
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
         let watcher = FakeTranscriptFileWatcher()
         let fakeDriver = FakeSpeechBackendDriver(
             availableVoices: [SpeechVoiceOption(id: "system.voice", name: "System", language: "en-US")]
@@ -1705,7 +1674,6 @@ struct AppModelTests {
             speechTextProcessor: processor
         )
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -1980,10 +1948,8 @@ struct AppModelTests {
         try fileManager.createDirectory(at: projectsRoot, withIntermediateDirectories: true)
         let registryDirectory = temporaryRoot.appendingPathComponent("registry", isDirectory: true)
         try fileManager.createDirectory(at: registryDirectory, withIntermediateDirectories: true)
-        let defaultsSuiteName = "AgentsAloud-AppModelTests-\(UUID().uuidString)"
-        let userDefaults = try #require(UserDefaults(suiteName: defaultsSuiteName))
+        let userDefaults = InMemoryUserDefaults()
         defer {
-            removeDefaultsSuite(defaultsSuiteName)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 

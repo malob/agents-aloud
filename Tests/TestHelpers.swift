@@ -29,16 +29,20 @@ func waitUntil(
     Issue.record("Timed out after \(timeout) waiting for condition")
 }
 
-// Tear down a per-test UserDefaults suite COMPLETELY. removePersistentDomain
-// empties the domain's keys but cfprefsd leaves the backing file
-// (~/Library/Preferences/<suite>.plist) on disk, so each test run would
-// otherwise leak one plist per suite. Delete the file too — without this,
-// `swift test` litters ~/Library/Preferences with a file per UUID-named suite.
-func removeDefaultsSuite(_ suiteName: String) {
-    UserDefaults.standard.removePersistentDomain(forName: suiteName)
-    let plist = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Preferences/\(suiteName).plist", isDirectory: false)
-    try? FileManager.default.removeItem(at: plist)
+// UserDefaults that never reaches disk. A named suite can't be cleaned up
+// reliably: cfprefsd writes the emptied domain back out AFTER a test deletes
+// its plist, so every run left files behind in ~/Library/Preferences. The typed
+// getters (bool / integer / string) all read through object(forKey:).
+//
+// @unchecked Sendable: only touched from @MainActor-isolated test bodies.
+final class InMemoryUserDefaults: UserDefaults, @unchecked Sendable {
+    private var storage: [String: Any] = [:]
+
+    override func object(forKey defaultName: String) -> Any? { storage[defaultName] }
+    override func set(_ value: Any?, forKey defaultName: String) { storage[defaultName] = value }
+    override func set(_ value: Bool, forKey defaultName: String) { storage[defaultName] = value }
+    override func set(_ value: Int, forKey defaultName: String) { storage[defaultName] = value }
+    override func removeObject(forKey defaultName: String) { storage[defaultName] = nil }
 }
 
 // Shared fake driver for tests that need to drive SpeechController without
