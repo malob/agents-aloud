@@ -340,45 +340,71 @@ final class SpeechController {
 
     // MARK: - Settings voice preview
 
-    // One-shot sample for the Settings window: plays immediately through
-    // the current backend / voice / rate so tuning isn't blind. Inserted
-    // pre-`.ready` so the rewriter never sees it (the point is to hear
-    // engine + voice + rate, not to spend a 5-10s CLI round trip), and
-    // `.manual` so it plays through a Hold. If something is already
-    // playing (or paused) the current utterance is skipped — same
-    // semantics as Next, the rest of the queue is untouched — because a
-    // preview click means "let me hear it now."
-    //
-    // The sentinel sessionID matches no real session, so the label
-    // provider returns nil and the "From <session>." attribution cue is
-    // naturally skipped.
-    static let previewMessageID = "settings-voice-preview"
+    // One-shot sample for the Settings window: plays immediately with the
+    // current backend, voice and rate so tuning isn't blind. It stays out of
+    // the queue, on a driver of its own: a message in progress waits for it
+    // and carries on, or stays paused if it was.
     static let previewSampleText =
         "Here's how Agents Aloud sounds right now. Adjust the voice and speech rate until this is comfortable to listen to."
 
-    var isPreviewing: Bool {
-        playbackState.activePlayback?.messageID == Self.previewMessageID
+    private struct Preview {
+        let driver: any SpeechBackendDriver
+        let playbackID: UUID
+        let interruptedMessage: Bool
     }
 
+    private var preview: Preview?
+
+    var isPreviewing: Bool { preview != nil }
+    var isPausedForPreview: Bool { isPaused && preview?.interruptedMessage == true }
+
     func speakPreview() {
-        guard !isQueuedOrActive(messageID: Self.previewMessageID) else { return }
-        let item = PendingSpeechItem(
-            id: Self.previewMessageID,
-            sourceText: Self.previewSampleText,
-            rewriteState: .ready(Self.previewSampleText),
-            source: .manual,
-            sessionID: Self.previewMessageID
+        guard preview == nil else { return }
+        let interruptsMessage = isSpeaking
+        activeDriver?.pause()
+
+        let request = SpeechRequest(
+            playbackID: UUID(),
+            messageID: "settings-voice-preview",
+            text: Self.previewSampleText,
+            voiceIdentifier: voiceIdentifierProvider(),
+            wordsPerMinute: wordsPerMinuteProvider()
         )
-        pendingItems.insert(item, at: 0)
-        if let current = currentMessageID {
-            cancel(messageID: current)
-        } else {
-            onQueueChanged()
+        let driver = currentDriver.makePreviewDriver()
+        preview = Preview(driver: driver, playbackID: request.playbackID, interruptedMessage: interruptsMessage)
+        do {
+            try driver.start(request: request) { [weak self] event in
+                self?.handlePreviewEvent(event)
+            }
+        } catch {
+            showPlaybackError(error.localizedDescription)
+            stopPreview()
         }
     }
 
     func stopPreview() {
-        cancel(messageID: Self.previewMessageID)
+        guard let preview else { return }
+        discardPreview()
+        if preview.interruptedMessage, isPaused { activeDriver?.resume() }
+        onQueueChanged()
+    }
+
+    private func discardPreview() {
+        preview?.driver.stop()
+        preview = nil
+    }
+
+    private func handlePreviewEvent(_ event: SpeechDriverEvent) {
+        guard event.playbackID == preview?.playbackID else { return }
+        switch event {
+        case .didPause, .didResume:
+            break
+        case .didFinish:
+            stopPreview()
+        case let .didFail(_, description, _):
+            showPlaybackError(description)
+            stopPreview()
+        }
     }
 
     // MARK: - Playback controls
@@ -388,6 +414,7 @@ final class SpeechController {
     }
 
     func resume() {
+        discardPreview()
         if let activeDriver {
             activeDriver.resume()
         } else if playbackSuspension != nil {
@@ -405,7 +432,8 @@ final class SpeechController {
     // Full stop: kill current audio, drop the queue, cancel any
     // in-flight rewrite. User's "stop everything" intent.
     func stop() {
-        (activeDriver ?? currentDriver).stop()
+        discardPreview()
+        activeDriver?.stop()
         playbackState = .idle
         // End the attribution stream: the next message is a fresh
         // start, not a transition from whatever was last heard.
@@ -429,7 +457,7 @@ final class SpeechController {
     // Used by the per-row pill's hover-to-cancel affordance.
     func cancel(messageID: String) {
         if currentMessageID == messageID {
-            (activeDriver ?? currentDriver).stop()
+            activeDriver?.stop()
             playbackState = .idle
             onQueueChanged()
             return
@@ -605,7 +633,7 @@ final class SpeechController {
     // selected item rather than letting another session's ready text
     // jump it. Manual requests play through Hold; automatic items don't.
     private func promoteNextIfReady() {
-        guard playbackState.activePlayback == nil else { return }
+        guard playbackState.activePlayback == nil, preview == nil else { return }
         guard let item = queue.first(where: { !isGated($0) }),
               case let .ready(text) = item.rewriteState,
               let index = pendingItems.firstIndex(where: { $0.id == item.id }) else { return }
@@ -615,9 +643,7 @@ final class SpeechController {
     }
 
     private func isGated(_ item: PendingSpeechItem) -> Bool {
-        // A voice preview is how the user checks that a fix worked.
-        if playbackSuspension != nil, item.id != Self.previewMessageID { return true }
-        return isHoldingAutoItems && item.source == .auto
+        playbackSuspension != nil || (isHoldingAutoItems && item.source == .auto)
     }
 
     private func clearPlaybackSuspension() {
@@ -639,12 +665,10 @@ final class SpeechController {
         )
         showPlaybackError(description)
         playbackState = .idle
-        if item.id != Self.previewMessageID {
-            consecutiveFailures += 1
-            if affectsEveryMessage || whilePaused || consecutiveFailures > 1 {
-                pendingItems.insert(item, at: 0)
-                playbackSuspension = PlaybackSuspension(message: description)
-            }
+        consecutiveFailures += 1
+        if affectsEveryMessage || whilePaused || consecutiveFailures > 1 {
+            pendingItems.insert(item, at: 0)
+            playbackSuspension = PlaybackSuspension(message: description)
         }
         onQueueChanged()
     }
@@ -707,10 +731,6 @@ final class SpeechController {
     }
 
     private func shouldAttribute(_ item: PendingSpeechItem) -> Bool {
-        // The Settings preview belongs to no session — never cue it,
-        // even if a label provider happens to answer for its sentinel
-        // sessionID.
-        guard item.id != Self.previewMessageID else { return false }
         guard let previous = lastPlayedSessionID else {
             // No prior context (stream start, or just after stop()).
             // Only orient the listener when the source is genuinely
@@ -773,9 +793,6 @@ final class SpeechController {
         }
 
         switch event {
-        case .didStart:
-            dismissPlaybackError()
-            playbackState = .speaking(activePlayback)
         case .didResume:
             playbackState = .speaking(activePlayback)
         case .didPause:

@@ -3,9 +3,6 @@ import Foundation
 // Plays one utterance at a time from a stream of PCM and reports it as
 // SpeechDriverEvents. Both backends are a source of audio in front of this,
 // so pausing, stopping and finishing behave the same whichever is speaking.
-//
-// `.didStart` fires as soon as playback is accepted rather than at the first
-// sound, which gives the UI an immediate "speaking" state.
 @MainActor
 final class StreamedSpeechPlayback {
     // The request and its event handler move together: set while an utterance
@@ -54,8 +51,6 @@ final class StreamedSpeechPlayback {
             active = nil
             throw error
         }
-
-        eventHandler(.didStart(request.playbackID))
     }
 
     func pause() {

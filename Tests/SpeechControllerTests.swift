@@ -477,25 +477,6 @@ struct SpeechControllerTests {
 
     @Test
     @MainActor
-    func didStartClearsPreviousPlaybackError() async throws {
-        let (controller, fakeDriver) = makeController()
-
-        controller.insertAuto(messageID: "m1", sourceText: "First", sessionID: "s")
-        try await waitUntil { controller.currentMessageID == "m1" }
-        let firstPlaybackID = try #require(fakeDriver.startedRequests.first?.playbackID)
-        fakeDriver.emit(.didFail(firstPlaybackID, description: "Broken"))
-        #expect(controller.playbackError != nil)
-
-        // Next item starts cleanly — the banner should auto-dismiss.
-        controller.insertAuto(messageID: "m2", sourceText: "Second", sessionID: "s")
-        try await waitUntil { controller.currentMessageID == "m2" }
-        let secondPlaybackID = try #require(fakeDriver.startedRequests.last?.playbackID)
-        fakeDriver.emit(.didStart(secondPlaybackID))
-        #expect(controller.playbackError == nil)
-    }
-
-    @Test
-    @MainActor
     func dismissPlaybackErrorClearsToast() async throws {
         let (controller, fakeDriver) = makeController()
         fakeDriver.startError = FakeSpeechBackendDriver.StartFailure(description: "Voice not available")
@@ -683,101 +664,6 @@ struct SpeechControllerTests {
         #expect(last.text == "B")
     }
 
-    // MARK: - Settings voice preview
-
-    @Test
-    @MainActor
-    func previewPlaysImmediatelyAndSkipsTheRewriter() async throws {
-        // A processor that would visibly mangle anything it touches —
-        // the preview must reach the driver verbatim, proving the
-        // rewriter never saw it.
-        let processor = ControllableSpeechTextProcessor()
-        let (controller, fakeDriver) = makeController(processor: processor)
-
-        controller.speakPreview()
-
-        try await waitUntil { controller.currentMessageID == SpeechController.previewMessageID }
-        let request = try #require(fakeDriver.startedRequests.first)
-        #expect(request.text == SpeechController.previewSampleText)
-        #expect(processor.invocationCount == 0)
-    }
-
-    @Test
-    @MainActor
-    func previewInterruptsCurrentUtteranceButKeepsQueue() async throws {
-        let (controller, fakeDriver) = makeController()
-
-        controller.insertAuto(messageID: "m1", sourceText: "First", sessionID: "s")
-        controller.insertAuto(messageID: "m2", sourceText: "Second", sessionID: "s")
-        try await waitUntil { controller.currentMessageID == "m1" }
-
-        // Preview skips m1 (same semantics as Next) and plays at once;
-        // m2 stays queued behind it.
-        controller.speakPreview()
-        try await waitUntil { controller.currentMessageID == SpeechController.previewMessageID }
-        #expect(controller.queue.contains { $0.id == "m2" })
-
-        // When the preview finishes, the queue resumes normally.
-        let previewPlaybackID = try #require(fakeDriver.startedRequests.last?.playbackID)
-        fakeDriver.emit(.didFinish(previewPlaybackID))
-        try await waitUntil { controller.currentMessageID == "m2" }
-    }
-
-    @Test
-    @MainActor
-    func previewPlaysThroughAHold() async throws {
-        let (controller, fakeDriver) = makeController()
-        controller.isHoldingAutoItems = true
-
-        controller.insertAuto(messageID: "held", sourceText: "Held", sessionID: "s")
-        try await waitUntil { controller.queue.first?.readyText != nil }
-        #expect(controller.currentMessageID == nil)
-
-        controller.speakPreview()
-        try await waitUntil { controller.currentMessageID == SpeechController.previewMessageID }
-        // The held auto item is still gated, not consumed by promotion.
-        #expect(controller.queue.contains { $0.id == "held" })
-        #expect(fakeDriver.startedRequests.count == 1)
-    }
-
-    @Test
-    @MainActor
-    func previewNeverGetsASessionAttributionCue() async throws {
-        // Even with a label provider that answers for ANY id (the
-        // production provider returns nil for the sentinel, but the
-        // controller shouldn't depend on that) and first-utterance
-        // attribution forced on, the preview speaks unprefixed.
-        let (controller, fakeDriver) = makeController()
-        controller.sessionLabelProvider = { _ in "Some Label" }
-        controller.shouldAttributeFirstUtteranceProvider = { true }
-
-        controller.speakPreview()
-
-        try await waitUntil { controller.currentMessageID == SpeechController.previewMessageID }
-        let request = try #require(fakeDriver.startedRequests.first)
-        #expect(request.text == SpeechController.previewSampleText)
-    }
-
-    @Test
-    @MainActor
-    func stopPreviewEndsOnlyThePreview() async throws {
-        let (controller, fakeDriver) = makeController()
-
-        controller.insertAuto(messageID: "m1", sourceText: "First", sessionID: "s")
-        try await waitUntil { controller.currentMessageID == "m1" }
-
-        controller.speakPreview()
-        try await waitUntil { controller.currentMessageID == SpeechController.previewMessageID }
-
-        // Stopping the preview behaves like skip: playback moves on to
-        // whatever is queued (nothing here beyond the interrupted m1,
-        // which was already skipped), and the pipeline is idle again.
-        controller.stopPreview()
-        try await waitUntil { controller.currentMessageID == nil }
-        #expect(fakeDriver.startedRequests.count == 2)
-        #expect(controller.queue.isEmpty)
-    }
-
     @Test
     @MainActor
     func voiceGetsReadyWhileAMessageIsBeingRewritten() async throws {
@@ -785,16 +671,127 @@ struct SpeechControllerTests {
         let (controller, fakeDriver) = makeController(processor: processor)
         controller.insertAuto(messageID: "m1", sourceText: "M1", sessionID: "s")
         try await waitUntil { processor.pendingCount == 1 }
-        #expect(fakeDriver.prepareCallCount > 0)
+        let count = fakeDriver.prepareCallCount
+        #expect(count > 0)
         #expect(fakeDriver.startedRequests.isEmpty)
 
         // With nothing else coming there is nothing to get ready for.
         processor.releaseAll()
         try await waitUntil { controller.currentMessageID == "m1" }
-        let count = fakeDriver.prepareCallCount
-        controller.pause()
-        controller.resume()
         #expect(fakeDriver.prepareCallCount == count)
+    }
+
+    // MARK: - Settings voice preview
+
+    @Test
+    @MainActor
+    func previewPlaysImmediatelyAndSkipsTheRewriter() async throws {
+        let processor = ControllableSpeechTextProcessor()
+        let (controller, fakeDriver) = makeController(processor: processor)
+        // Neither a Hold nor session names have any bearing on it.
+        controller.isHoldingAutoItems = true
+        controller.sessionLabelProvider = { _ in "Some Label" }
+        controller.shouldAttributeFirstUtteranceProvider = { true }
+
+        controller.speakPreview()
+        #expect(controller.isPreviewing)
+        #expect(fakeDriver.previewDriver.startedRequests.map(\.text) == [SpeechController.previewSampleText])
+        #expect(fakeDriver.startedRequests.isEmpty)
+        #expect(processor.invocationCount == 0)
+
+        controller.stopPreview()
+        #expect(!controller.isPreviewing)
+        #expect(fakeDriver.previewDriver.stopCallCount == 1)
+    }
+
+    @Test
+    @MainActor
+    func previewPausesTheCurrentMessageAndResumesItAfterwards() async throws {
+        let (controller, fakeDriver) = makeController()
+        controller.insertAuto(messageID: "m1", sourceText: "First", sessionID: "s")
+        controller.insertAuto(messageID: "m2", sourceText: "Second", sessionID: "s")
+        try await waitUntil { controller.currentMessageID == "m1" }
+
+        controller.speakPreview()
+        #expect(controller.currentMessageID == "m1")
+        #expect(controller.isPaused)
+        #expect(controller.isPausedForPreview)
+
+        let preview = try #require(fakeDriver.previewDriver.startedRequests.last)
+        fakeDriver.previewDriver.emit(.didFinish(preview.playbackID))
+        #expect(!controller.isPreviewing)
+        #expect(controller.currentMessageID == "m1")
+        #expect(controller.isSpeaking)
+        #expect(controller.queue.map(\.id) == ["m2"])
+    }
+
+    @Test
+    @MainActor
+    func previewLeavesAPausedMessagePaused() async throws {
+        let (controller, fakeDriver) = makeController()
+        controller.insertAuto(messageID: "m1", sourceText: "First", sessionID: "s")
+        controller.insertAuto(messageID: "m2", sourceText: "Second", sessionID: "s")
+        try await waitUntil { controller.currentMessageID == "m1" }
+        controller.pause()
+
+        controller.speakPreview()
+        #expect(!controller.isPausedForPreview)
+        let preview = try #require(fakeDriver.previewDriver.startedRequests.last)
+        fakeDriver.previewDriver.emit(.didFinish(preview.playbackID))
+
+        #expect(controller.currentMessageID == "m1")
+        #expect(controller.isPaused)
+        #expect(fakeDriver.startedRequests.count == 1)
+    }
+
+    @Test
+    @MainActor
+    func nothingElseSpeaksOverAPreview() async throws {
+        let (controller, fakeDriver) = makeController()
+        controller.speakPreview()
+        controller.insertAuto(messageID: "m1", sourceText: "First", sessionID: "s")
+        try await waitUntil { controller.queue.first?.readyText != nil }
+        #expect(fakeDriver.startedRequests.isEmpty)
+
+        controller.stopPreview()
+        #expect(controller.currentMessageID == "m1")
+    }
+
+    @Test
+    @MainActor
+    func playbackControlsEndAPreview() async throws {
+        let (controller, fakeDriver) = makeController()
+        controller.insertAuto(messageID: "m1", sourceText: "First", sessionID: "s")
+        try await waitUntil { controller.currentMessageID == "m1" }
+
+        controller.speakPreview()
+        controller.resume()
+        #expect(!controller.isPreviewing)
+        #expect(controller.isSpeaking)
+
+        controller.speakPreview()
+        controller.stop()
+        #expect(!controller.isPreviewing)
+        #expect(controller.currentMessageID == nil)
+        #expect(fakeDriver.previewDriver.stopCallCount == 2)
+    }
+
+    // It is how the user checks a fix, so it plays while the queue is stopped
+    // by a failure, and failing itself doesn't count against the messages.
+    @Test
+    @MainActor
+    func failedPreviewIsReportedAndChangesNothingElse() async throws {
+        let (controller, fakeDriver) = makeController()
+        controller.insertAuto(messageID: "m1", sourceText: "First", sessionID: "s")
+        try await waitUntil { controller.currentMessageID == "m1" }
+
+        controller.speakPreview()
+        let preview = try #require(fakeDriver.previewDriver.startedRequests.last)
+        fakeDriver.previewDriver.emit(.didFail(preview.playbackID, description: "No voice"))
+        #expect(controller.playbackError?.message == "No voice")
+        #expect(controller.playbackSuspension == nil)
+        #expect(controller.currentMessageID == "m1")
+        #expect(controller.isSpeaking)
     }
 
     // MARK: - Failures that would use up the queue

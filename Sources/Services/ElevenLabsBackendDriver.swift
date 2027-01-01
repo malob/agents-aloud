@@ -125,6 +125,10 @@ final class ElevenLabsBackendDriver: SpeechBackendDriver {
     func jump(by seconds: Double) { playback.jump(by: seconds) }
     func stop() { playback.stop() }
 
+    func makePreviewDriver() -> any SpeechBackendDriver {
+        ElevenLabsBackendDriver(client: client, modelID: modelID)
+    }
+
     // Generation speed is pinned to ElevenLabs' natural pace; the WPM
     // slider is honored at PLAYBACK time by StreamingAudioPlayer's
     // time-pitch stage instead. voice_settings.speed only accepts

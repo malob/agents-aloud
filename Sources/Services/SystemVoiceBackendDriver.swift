@@ -39,4 +39,5 @@ final class SystemVoiceBackendDriver: SpeechBackendDriver {
     func resume() { playback.resume() }
     func jump(by seconds: Double) { playback.jump(by: seconds) }
     func stop() { playback.stop() }
+    func makePreviewDriver() -> any SpeechBackendDriver { SystemVoiceBackendDriver() }
 }

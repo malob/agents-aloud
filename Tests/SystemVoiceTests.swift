@@ -209,7 +209,7 @@ private final class EventRecorder {
         events.append(event)
         switch event {
         case .didFinish, .didFail: ended = .now
-        case .didStart, .didPause, .didResume: break
+        case .didPause, .didResume: break
         }
     }
 }
@@ -238,9 +238,9 @@ struct SystemVoiceBackendDriverTests {
         let request = request()
 
         try driver.start(request: request, eventHandler: recorder.record)
-        #expect(recorder.events == [.didStart(request.playbackID)])
+        #expect(recorder.events.isEmpty)
         try await waitUntil(timeout: .seconds(5)) { recorder.ended != nil }
-        #expect(recorder.events == [.didStart(request.playbackID), .didFinish(request.playbackID)])
+        #expect(recorder.events == [.didFinish(request.playbackID)])
     }
 
     @Test
@@ -307,7 +307,7 @@ struct SystemVoiceBackendDriverTests {
         try await waitUntil(timeout: .seconds(3)) {
             FileManager.default.fileExists(atPath: fake.file("stopped").path)
         }
-        #expect(recorder.events == [.didStart(request.playbackID), .didPause(request.playbackID)])
+        #expect(recorder.events == [.didPause(request.playbackID)])
     }
 
     @Test
@@ -322,8 +322,6 @@ struct SystemVoiceBackendDriverTests {
         try driver.start(request: second, eventHandler: recorder.record)
         try await waitUntil(timeout: .seconds(5)) { recorder.ended != nil }
         #expect(recorder.events == [
-            .didStart(first.playbackID),
-            .didStart(second.playbackID),
             .didFinish(second.playbackID),
         ])
     }

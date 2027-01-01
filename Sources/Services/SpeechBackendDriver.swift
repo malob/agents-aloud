@@ -14,7 +14,6 @@ struct SpeechRequest: Equatable {
 }
 
 enum SpeechDriverEvent: Equatable {
-    case didStart(UUID)
     case didPause(UUID)
     case didResume(UUID)
     case didFinish(UUID)
@@ -24,8 +23,7 @@ enum SpeechDriverEvent: Equatable {
 
     var playbackID: UUID {
         switch self {
-        case let .didStart(playbackID),
-             let .didPause(playbackID),
+        case let .didPause(playbackID),
              let .didResume(playbackID),
              let .didFinish(playbackID),
              let .didFail(playbackID, _, _):
@@ -67,4 +65,7 @@ protocol SpeechBackendDriver: AnyObject {
     // Within the current message, backward if negative.
     func jump(by seconds: Double)
     func stop()
+    // A separate one for trying out the voice, so a message in progress keeps
+    // its place.
+    func makePreviewDriver() -> any SpeechBackendDriver
 }

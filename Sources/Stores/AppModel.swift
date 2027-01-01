@@ -214,6 +214,7 @@ final class AppModel {
         // updating when that property changes.
         let waiting = speechController.queue.count
         let isPaused = speechController.isPaused
+        let isPausedForPreview = speechController.isPausedForPreview
         let isHolding = speechController.isHoldingAutoItems
         let suspension = speechController.playbackSuspension
 
@@ -221,7 +222,7 @@ final class AppModel {
         if let suspension {
             return SuspendedSpeechState(reason: .failed(message: suspension.message), waiting: waiting)
         }
-        if isPaused { return SuspendedSpeechState(reason: .paused, waiting: waiting) }
+        if isPaused, !isPausedForPreview { return SuspendedSpeechState(reason: .paused, waiting: waiting) }
         if isHolding { return SuspendedSpeechState(reason: .holding, waiting: waiting) }
         return nil
     }
@@ -1633,8 +1634,7 @@ final class AppModel {
     }
 
     var currentSpokenMessage: SpokenMessage? {
-        guard let item = speechController.currentItem,
-              item.id != SpeechController.previewMessageID else { return nil }
+        guard let item = speechController.currentItem else { return nil }
         let session = sessions.first { $0.id == item.sessionID }
         return SpokenMessage(
             text: item.sourceText,

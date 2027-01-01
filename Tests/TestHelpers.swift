@@ -86,9 +86,21 @@ final class FakeSpeechBackendDriver: SpeechBackendDriver {
         startedRequests.append(request)
     }
 
-    func pause() { pauseCallCount += 1 }
-    func resume() { resumeCallCount += 1 }
+    // The real drivers report pausing and resuming from inside the call.
+    func pause() {
+        pauseCallCount += 1
+        startedRequests.last.map { emit(.didPause($0.playbackID)) }
+    }
+
+    func resume() {
+        resumeCallCount += 1
+        startedRequests.last.map { emit(.didResume($0.playbackID)) }
+    }
+
     func stop() { stopCallCount += 1 }
+
+    private(set) lazy var previewDriver = FakeSpeechBackendDriver(availableVoices: availableVoices)
+    func makePreviewDriver() -> any SpeechBackendDriver { previewDriver }
 
     private(set) var prepareCallCount = 0
     func prepare(wordsPerMinute: Int) { prepareCallCount += 1 }

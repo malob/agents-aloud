@@ -128,7 +128,7 @@ struct ElevenLabsBackendDriverTests {
 
         try driver.start(request: request, eventHandler: recorder.handler)
 
-        #expect(recorder.events == [.didStart(playbackID)])
+        #expect(recorder.events.isEmpty)
         #expect(client.synthesizeCalls.count == 1)
         #expect(client.synthesizeCalls[0].voiceID == "v1")
         #expect(client.synthesizeCalls[0].text == "hello")
