@@ -358,6 +358,29 @@ struct AppModelTests {
 
     // MARK: - Session load failures
 
+    private func makeUnreadableFolder(in parent: URL) throws -> URL {
+        let folder = parent.appendingPathComponent("unreadable-projects", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: folder,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0]
+        )
+        return folder
+    }
+
+    @Test
+    @MainActor
+    func havingNeitherAgentInstalledIsNotAnError() async throws {
+        let fixture = try makeTestAppModel()
+        defer { fixture.cleanup() }
+        try FileManager.default.removeItem(at: fixture.projectsRoot)
+
+        await fixture.model.start()
+
+        #expect(fixture.model.sessionsState == .loaded([]))
+        #expect(fixture.model.errorMessage == nil)
+    }
+
     @Test
     @MainActor
     func sessionLoadFailureWithEmptySidebarReportsFailingSource() async throws {
@@ -365,11 +388,13 @@ struct AppModelTests {
         let temporaryRoot = fileManager.temporaryDirectory
             .appendingPathComponent("AgentsAloud-AppModelTests-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: temporaryRoot, withIntermediateDirectories: true)
-        // Never created — ClaudeStorageService throws on the missing
-        // directory, and the sandboxed Codex service returns [].
-        let projectsRoot = temporaryRoot.appendingPathComponent("missing-projects", isDirectory: true)
+        // Unreadable, so ClaudeStorageService throws, while the sandboxed
+        // Codex service returns [].
+        let projectsRoot = try makeUnreadableFolder(in: temporaryRoot)
         let userDefaults = InMemoryUserDefaults()
         defer {
+            // A folder that can't be read can't be deleted either.
+            try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: projectsRoot.path)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
@@ -398,14 +423,16 @@ struct AppModelTests {
         let temporaryRoot = fileManager.temporaryDirectory
             .appendingPathComponent("AgentsAloud-AppModelTests-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: temporaryRoot, withIntermediateDirectories: true)
-        // Claude's projects root is never created → that source throws.
+        // Claude's projects root is unreadable → that source throws.
         // Codex serves one thread from its state DB → the sidebar
         // should show it, and the Claude failure stays log-only.
-        let projectsRoot = temporaryRoot.appendingPathComponent("missing-projects", isDirectory: true)
+        let projectsRoot = try makeUnreadableFolder(in: temporaryRoot)
         let codexDBPath = temporaryRoot.appendingPathComponent("codex-state.sqlite", isDirectory: false)
         try makeCodexStateDatabase(at: codexDBPath, threads: [(id: "codex-thread-1", updatedAt: Date())])
         let userDefaults = InMemoryUserDefaults()
         defer {
+            // A folder that can't be read can't be deleted either.
+            try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: projectsRoot.path)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 

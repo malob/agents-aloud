@@ -160,6 +160,8 @@ Sources/
   known sessions. Treating failure as "no sessions" purges Live Speak and read
   state, and the next pass auto-enables Live Speak on everything as new. This
   shipped: overlapping registry events cancelled each other's refreshes.
+  The reverse holds too: a missing projects folder or Codex database means
+  that agent isn't installed, which is no sessions and no error.
 
 - **No sidebar floor, no padding — sparse is correct.** The old
   minimum-5 floor padded quiet periods with stale relics (seen in the

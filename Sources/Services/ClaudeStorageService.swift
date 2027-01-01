@@ -297,11 +297,18 @@ actor ClaudeStorageService {
     }
 
     private func enumerateCandidates() throws -> [TranscriptCandidate] {
-        let projectURLs = try fileManager.contentsOfDirectory(
-            at: projectsRoot,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsSubdirectoryDescendants]
-        )
+        let projectURLs: [URL]
+        do {
+            projectURLs = try fileManager.contentsOfDirectory(
+                at: projectsRoot,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsSubdirectoryDescendants]
+            )
+        } catch CocoaError.fileReadNoSuchFile {
+            // No Claude Code on this Mac, or never used. Any other failure
+            // must throw: the caller keeps its known sessions only then.
+            return []
+        }
 
         var transcriptCandidates: [TranscriptCandidate] = []
 
