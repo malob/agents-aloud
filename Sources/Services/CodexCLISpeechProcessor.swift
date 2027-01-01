@@ -273,8 +273,8 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     private let instructionDelivery: InstructionDelivery
     private let executionMode: ExecutionMode
     private let timeLimit: TimeInterval?
-    // Computed on first use and cached. nil if codex isn't on PATH.
-    private let binaryURLProvider: @Sendable () -> URL?
+    private let searchPath: CommandSearchPath
+    private let binaryLocator: (@Sendable () -> URL?)?
 
     init(
         instructions: String = SpeechRewriterInstructions.defaultText,
@@ -293,7 +293,9 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         executionMode: ExecutionMode = .jsonEvents,
         // nil = as long as the message's length calls for. Tests pass a short one.
         timeLimit: TimeInterval? = nil,
-        binaryLocator: @escaping @Sendable () -> URL? = { CodexCLISpeechProcessor.findCodexBinary() }
+        searchPath: CommandSearchPath = .shared,
+        // Tests hand over a stand-in directly.
+        binaryLocator: (@Sendable () -> URL?)? = nil
     ) {
         self.instructions = instructions
         self.model = model
@@ -303,7 +305,14 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         self.instructionDelivery = instructionDelivery
         self.executionMode = executionMode
         self.timeLimit = timeLimit
-        self.binaryURLProvider = binaryLocator
+        self.searchPath = searchPath
+        self.binaryLocator = binaryLocator
+        if binaryLocator == nil { searchPath.prepare() }
+    }
+
+    private func locateBinary() async -> URL? {
+        guard let binaryLocator else { return await searchPath.locate("codex") }
+        return binaryLocator()
     }
 
     func process(text: String) async -> String {
@@ -330,7 +339,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
 
         let start = ContinuousClock.now
         let callStartUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
-        let run = if let binaryURL = binaryURLProvider() {
+        let run = if let binaryURL = await locateBinary() {
             await runSubprocess(
                 binaryURL: binaryURL,
                 input: text,
@@ -363,6 +372,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     ) async -> SubprocessResult {
         let processBox = RewriterCLI.ProcessBox()
         let timeLimit = timeLimit ?? RewriterCLI.timeLimit(characterCount: input.count, effort: effort)
+        let environment = searchPath.childEnvironment()
         let outputFileURL = executionMode == .outputFileAfterExit ? Self.makeOutputFileURL() : nil
         let modelInstructionsFileURL: URL?
 
@@ -393,6 +403,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                 await Self.runSubprocessBody(
                     processBox: processBox,
                     binaryURL: binaryURL,
+                    environment: environment,
                     input: input,
                     model: model,
                     effort: effort,
@@ -415,6 +426,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     private static func runSubprocessBody(
         processBox: RewriterCLI.ProcessBox,
         binaryURL: URL,
+        environment: [String: String],
         input: String,
         model: String,
         effort: String,
@@ -484,9 +496,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
 
         process.currentDirectoryURL = URL(fileURLWithPath: NSTemporaryDirectory())
 
-        // Inherit env unchanged. Unlike Claude we don't have a
-        // TTS_SUBPROCESS marker convention to set.
-        process.environment = ProcessInfo.processInfo.environment
+        process.environment = environment
 
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
@@ -835,7 +845,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    // MARK: - Tempfile + binary discovery
+    // MARK: - Temporary files
 
     private static func makeOutputFileURL() -> URL {
         URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
@@ -845,42 +855,5 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     private static func makeInstructionsFileURL() -> URL {
         URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("codex-tts-instructions-\(UUID().uuidString).txt", isDirectory: false)
-    }
-
-    // Mirrors ClaudeCLISpeechProcessor.findClaudeBinary's PATH +
-    // common-install-locations search. GUI-launched apps don't get
-    // the user's shell PATH, so we have to look in the obvious places
-    // explicitly.
-    static func findCodexBinary() -> URL? {
-        let env = ProcessInfo.processInfo.environment
-        let fileManager = FileManager.default
-        let home = fileManager.homeDirectoryForCurrentUser.path
-
-        var searchDirs: [String] = []
-        if let pathVar = env["PATH"] {
-            searchDirs.append(contentsOf: pathVar.split(separator: ":").map(String.init))
-        }
-        searchDirs.append(contentsOf: [
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "\(home)/.local/bin",
-            "\(home)/.nix-profile/bin",
-            "/etc/profiles/per-user/\(fileManager.displayName(atPath: home))/bin",
-            "/run/current-system/sw/bin",
-            "/usr/bin", "/bin",
-        ])
-
-        var seen = Set<String>()
-        for dir in searchDirs where seen.insert(dir).inserted {
-            let candidate = URL(fileURLWithPath: dir).appendingPathComponent("codex")
-            if fileManager.isExecutableFile(atPath: candidate.path) {
-                return candidate
-            }
-        }
-        return nil
-    }
-
-    static var isAvailable: Bool {
-        findCodexBinary() != nil
     }
 }

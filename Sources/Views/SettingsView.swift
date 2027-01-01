@@ -229,6 +229,8 @@ private struct SpeechSettingsTab: View {
 
 private struct RewriterSettingsTab: View {
     @Bindable var model: AppModel
+    // Nil until the search is done, which can take a moment the first time.
+    @State private var isCommandMissing: Bool?
 
     var body: some View {
         Form {
@@ -263,6 +265,11 @@ private struct RewriterSettingsTab: View {
         }
         .formStyle(.grouped)
         .frame(width: 520, height: tabHeight)
+        .task(id: model.speechTextOptimizationMode) {
+            isCommandMissing = nil
+            guard let command = model.speechTextOptimizationMode.command else { return }
+            isCommandMissing = await CommandSearchPath.shared.locate(command) == nil
+        }
     }
 
     private var tabHeight: CGFloat {
@@ -340,16 +347,9 @@ private struct RewriterSettingsTab: View {
     }
 
     private var unavailabilityMessage: String? {
-        switch model.speechTextOptimizationMode {
-        case .off:
-            return nil
-        case .claudeCLI:
-            guard !model.isClaudeCLIAvailable else { return nil }
-            return "`claude` CLI not found on PATH. Install from claude.ai/code or add its directory to PATH; until then, messages will be spoken unchanged."
-        case .codexCLI:
-            guard !model.isCodexCLIAvailable else { return nil }
-            return "`codex` CLI not found on PATH. Install from developers.openai.com/codex or add its directory to PATH; until then, messages will be spoken unchanged."
-        }
+        guard isCommandMissing == true, let command = model.speechTextOptimizationMode.command else { return nil }
+        let website = command == "claude" ? "claude.ai/code" : "developers.openai.com/codex"
+        return "The \(command) command wasn’t found in the usual places or on your login shell’s PATH. Install it from \(website), or reopen Agents Aloud if you just changed your PATH. Until then, messages are spoken as written."
     }
 }
 

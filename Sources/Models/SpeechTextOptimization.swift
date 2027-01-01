@@ -37,6 +37,15 @@ enum SpeechTextOptimization: String, CaseIterable, Identifiable {
         }
     }
 
+    // The command it runs.
+    var command: String? {
+        switch self {
+        case .off: return nil
+        case .claudeCLI: return "claude"
+        case .codexCLI: return "codex"
+        }
+    }
+
     var detailText: String {
         switch self {
         case .off:

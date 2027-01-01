@@ -97,8 +97,8 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     // markdown→speech task.
     private let effort: String?
     private let timeLimit: TimeInterval?
-    // Computed on first use and cached. nil if claude isn't on PATH.
-    private let binaryURLProvider: @Sendable () -> URL?
+    private let searchPath: CommandSearchPath
+    private let binaryLocator: (@Sendable () -> URL?)?
 
     init(
         instructions: String = SpeechRewriterInstructions.defaultText,
@@ -106,13 +106,22 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         effort: String? = "medium",
         // nil = as long as the message's length calls for. Tests pass a short one.
         timeLimit: TimeInterval? = nil,
-        binaryLocator: @escaping @Sendable () -> URL? = { ClaudeCLISpeechProcessor.findClaudeBinary() }
+        searchPath: CommandSearchPath = .shared,
+        // Tests hand over a stand-in directly.
+        binaryLocator: (@Sendable () -> URL?)? = nil
     ) {
         self.instructions = instructions
         self.model = model
         self.effort = effort
         self.timeLimit = timeLimit
-        self.binaryURLProvider = binaryLocator
+        self.searchPath = searchPath
+        self.binaryLocator = binaryLocator
+        if binaryLocator == nil { searchPath.prepare() }
+    }
+
+    private func locateBinary() async -> URL? {
+        guard let binaryLocator else { return await searchPath.locate("claude") }
+        return binaryLocator()
     }
 
     func process(text: String) async -> String {
@@ -128,7 +137,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         }
 
         let start = ContinuousClock.now
-        guard let binaryURL = binaryURLProvider() else {
+        guard let binaryURL = await locateBinary() else {
             return finish(
                 .failure(.init(category: .notFound, reason: "The claude command wasn't found.")),
                 source: text,
@@ -170,6 +179,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     // runs to completion or its time limit regardless of user intent.
     private func runSubprocess(binaryURL: URL, input: String) async -> Result<String, RewriterCLI.Failure> {
         let processBox = RewriterCLI.ProcessBox()
+        let environment = searchPath.childEnvironment()
         let timeLimit = timeLimit ?? RewriterCLI.timeLimit(characterCount: input.count, effort: effort)
 
         return await withTaskCancellationHandler {
@@ -178,6 +188,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
                 await Self.runSubprocessBody(
                     processBox: processBox,
                     binaryURL: binaryURL,
+                    environment: environment,
                     input: input,
                     model: model,
                     instructions: instructions,
@@ -197,6 +208,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     private static func runSubprocessBody(
         processBox: RewriterCLI.ProcessBox,
         binaryURL: URL,
+        environment: [String: String],
         input: String,
         model: String,
         instructions: String,
@@ -229,7 +241,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         process.arguments = arguments
         process.currentDirectoryURL = URL(fileURLWithPath: NSTemporaryDirectory())
 
-        var env = ProcessInfo.processInfo.environment
+        var env = environment
         env["TTS_SUBPROCESS"] = "1"
         env["CLAUDECODE"] = ""  // explicit empty, not unset — CLI checks presence + value
         // By default it retries for minutes when the service is down or there is
@@ -319,55 +331,5 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? failed(.output, "Claude returned nothing.") : .success(trimmed)
-    }
-
-    // MARK: - Binary discovery
-
-    // Search PATH, but ALSO search a hard-coded list of common install
-    // locations (Homebrew on Apple silicon + Intel, user-local prefix,
-    // global npm). The inherited PATH in a Finder/LaunchServices-spawned
-    // app is typically `/usr/bin:/bin:/usr/sbin:/sbin` — none of which
-    // catch the way most users install claude. Without this fallback,
-    // the CLI option appears unavailable to GUI-launched builds even
-    // when the binary is present.
-    //
-    // Swift's Process needs an absolute executableURL — we can't pass
-    // bare "claude" and have Process resolve it like a shell would.
-    static func findClaudeBinary() -> URL? {
-        let env = ProcessInfo.processInfo.environment
-        let fileManager = FileManager.default
-        let home = fileManager.homeDirectoryForCurrentUser.path
-
-        var searchDirs: [String] = []
-        if let pathVar = env["PATH"] {
-            searchDirs.append(contentsOf: pathVar.split(separator: ":").map(String.init))
-        }
-        // Common install locations appended after PATH so an
-        // explicitly-configured PATH still wins.
-        searchDirs.append(contentsOf: [
-            "/opt/homebrew/bin",        // Homebrew on Apple silicon
-            "/usr/local/bin",           // Homebrew on Intel + MacPorts
-            "\(home)/.local/bin",       // pipx / user-local installs
-            "\(home)/.nix-profile/bin", // nix-darwin
-            "/etc/profiles/per-user/\(fileManager.displayName(atPath: home))/bin", // nix-darwin profile
-            "/run/current-system/sw/bin", // nix-darwin system
-            "/usr/bin", "/bin",
-        ])
-
-        // Dedupe preserving order.
-        var seen = Set<String>()
-        for dir in searchDirs where seen.insert(dir).inserted {
-            let candidate = URL(fileURLWithPath: dir).appendingPathComponent("claude")
-            if fileManager.isExecutableFile(atPath: candidate.path) {
-                return candidate
-            }
-        }
-        return nil
-    }
-
-    // Whether the CLI is currently findable on PATH. Used by Settings
-    // to gate the option availability.
-    static var isAvailable: Bool {
-        findClaudeBinary() != nil
     }
 }

@@ -45,7 +45,7 @@ struct ClaudeCLISpeechEvalTests {
         // representative input. Goal: find the lowest effort level
         // whose rewrite quality is indistinguishable from higher
         // levels — that's the new shipping default.
-        guard ClaudeCLISpeechProcessor.isAvailable else {
+        guard await CommandSearchPath.shared.locate("claude") != nil else {
             Issue.record("claude CLI not found on PATH")
             return
         }
@@ -90,7 +90,7 @@ struct ClaudeCLISpeechEvalTests {
 
     @Test(.enabled(if: isEvalEnabled))
     func emitModelComparisonEval() async throws {
-        guard ClaudeCLISpeechProcessor.isAvailable else {
+        guard await CommandSearchPath.shared.locate("claude") != nil else {
             Issue.record("claude CLI not found on PATH")
             return
         }

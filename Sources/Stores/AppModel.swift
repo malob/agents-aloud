@@ -775,17 +775,6 @@ final class AppModel {
         speechController.setSpeechTextProcessor(speechTextProcessor)
     }
 
-    // Whether the claude CLI is currently findable on PATH. Surfaced
-    // in Settings to disable the Claude CLI option + show an install
-    // hint when not found.
-    var isClaudeCLIAvailable: Bool {
-        ClaudeCLISpeechProcessor.isAvailable
-    }
-
-    var isCodexCLIAvailable: Bool {
-        CodexCLISpeechProcessor.isAvailable
-    }
-
     // Swap the ElevenLabs driver's client to one configured with the
     // current API key (if any) and kick off a voice-list refresh.
     private func applyElevenLabsAPIKey() {

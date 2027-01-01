@@ -38,6 +38,7 @@ Sources/
 │   ├── ElevenLabsClient          URLSession TTS client
 │   ├── ClaudeCLISpeechProcessor  optional rewriter via `claude --print`
 │   ├── CodexCLISpeechProcessor   active Codex rewriter via per-message `codex exec --json`
+│   ├── CommandSearchPath         finds claude / codex, and their PATH, when opened from Finder
 │   ├── RewriterCLI               what both rewriters share, such as the time limit
 │   ├── CodexExecJSONStream       incremental JSONL parser; completed turn before process exit
 │   ├── CodexAppServerSpeechProcessor parked persistent-process prototype; not wired into AppModel
@@ -171,6 +172,13 @@ Sources/
 - **Start children that do slow work with `ChildProcess.launch`.** A quit
   handler can't run in a crash or a `kill`, so `OrphanGuard` is a small shell at
   the other end of a pipe that stops them when the pipe closes.
+
+- **Test CLI changes with a Finder-like PATH**
+  (`env -i HOME=$HOME PATH=/usr/bin:/bin …`). Launched from a terminal the app
+  inherits a full PATH, which hid that an npm-installed `codex`, a Node script,
+  failed for anyone opening the app normally. `CommandSearchPath` asks the login
+  shell for its PATH once, in the background. What it sends the shell has to stay
+  free of zsh or bash syntax: it may be fish.
 
 - **Claude rewrites launch with `--safe-mode`.** It keeps the user's CLAUDE.md,
   hooks and plugins out of the prompt and is the leanest mode that still uses

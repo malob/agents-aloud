@@ -81,7 +81,7 @@ actor CodexAppServerSpeechProcessor: SpeechTextProcessor {
         verbosity: String = CodexCLIVerbosity.defaultValue.cliArgument,
         useFastTier: Bool = false,
         binaryLocator: @escaping @Sendable () -> URL? = {
-            CodexCLISpeechProcessor.findCodexBinary()
+            CommandSearchPath.shared.find("codex")
         },
         authenticationLocator: @escaping @Sendable () -> URL? = {
             CodexAppServerSpeechProcessor.findCodexAuthenticationFile()

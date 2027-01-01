@@ -119,7 +119,7 @@ struct CodexCLISpeechEvalTests {
 
     @Test(.enabled(if: isEvalEnabled))
     func smokeSingleInvocation() async throws {
-        guard CodexCLISpeechProcessor.isAvailable else {
+        guard await CommandSearchPath.shared.locate("codex") != nil else {
             Issue.record("codex CLI not found on PATH")
             return
         }
@@ -147,7 +147,7 @@ struct CodexCLISpeechEvalTests {
 
     @Test(.enabled(if: isEvalEnabled))
     func smokePersistentAppServer() async throws {
-        guard CodexCLISpeechProcessor.isAvailable else {
+        guard await CommandSearchPath.shared.locate("codex") != nil else {
             Issue.record("codex CLI not found on PATH")
             return
         }
@@ -174,7 +174,7 @@ struct CodexCLISpeechEvalTests {
 
     @Test(.enabled(if: isEvalEnabled))
     func emitExecJSONAndAppServerComparison() async throws {
-        guard CodexCLISpeechProcessor.isAvailable else {
+        guard await CommandSearchPath.shared.locate("codex") != nil else {
             Issue.record("codex CLI not found on PATH")
             return
         }
@@ -255,7 +255,7 @@ struct CodexCLISpeechEvalTests {
     // absolute numbers.
     @Test(.enabled(if: isEvalEnabled))
     func emitModelComparison() async throws {
-        guard CodexCLISpeechProcessor.isAvailable else {
+        guard await CommandSearchPath.shared.locate("codex") != nil else {
             Issue.record("codex CLI not found on PATH")
             return
         }
@@ -321,7 +321,7 @@ struct CodexCLISpeechEvalTests {
 
     @Test(.enabled(if: isEvalEnabled))
     func emitMatrixComparisonEval() async throws {
-        guard CodexCLISpeechProcessor.isAvailable else {
+        guard await CommandSearchPath.shared.locate("codex") != nil else {
             Issue.record("codex CLI not found on PATH")
             return
         }
