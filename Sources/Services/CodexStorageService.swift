@@ -49,7 +49,7 @@ actor CodexStorageService {
         // than appended to and needs a full load.
         let parsedEndOffset: Int
         let tailSignature: Data
-        let messages: [TranscriptMessage]
+        let loaded: LoadedTranscript
         // Mode this entry was produced under. The tail-loader widens
         // until enough post-filter messages are in hand for the right
         // cap; a cache entry produced for the other mode can't satisfy
@@ -218,7 +218,7 @@ actor CodexStorageService {
     func loadTranscript(
         for session: SessionSummary,
         filterToFinalOnly: Bool
-    ) throws -> [TranscriptMessage] {
+    ) throws -> LoadedTranscript {
         try PerfLog.time("CodexStorage.loadTranscript") {
             // URL caches resourceValues on the instance; flush so we
             // see the current mtime even after the file has grown
@@ -234,10 +234,10 @@ actor CodexStorageService {
                cached.modifiedAt == modifiedAt,
                cached.filterToFinalOnly == filterToFinalOnly {
                 PerfLog.mark("CodexStorage.loadTranscript cacheHit")
-                return cached.messages
+                return cached.loaded
             }
 
-            let loaded: (messages: [TranscriptMessage], endOffset: Int)
+            let result: (loaded: LoadedTranscript, endOffset: Int)
             if let cached = transcriptCache[cacheKey],
                cached.filterToFinalOnly == filterToFinalOnly,
                let appended = appendedMessages(
@@ -245,13 +245,19 @@ actor CodexStorageService {
                    url: transcriptURL,
                    filterToFinalOnly: filterToFinalOnly
                ) {
-                PerfLog.mark("CodexStorage.loadTranscript incremental appended=\(appended.messages.count)")
-                loaded = (
-                    Array((cached.messages + appended.messages).suffix(messageCap)),
+                PerfLog.mark("CodexStorage.loadTranscript incremental appended=\(appended.loaded.messages.count)")
+                result = (
+                    LoadedTranscript(
+                        messages: Array((cached.loaded.messages + appended.loaded.messages).suffix(messageCap)),
+                        newestAssistantTimestamp: [
+                            cached.loaded.newestAssistantTimestamp,
+                            appended.loaded.newestAssistantTimestamp,
+                        ].compactMap(\.self).max()
+                    ),
                     appended.endOffset
                 )
             } else {
-                loaded = try loadTranscriptTail(
+                result = try loadTranscriptTail(
                     url: transcriptURL,
                     targetCount: messageCap,
                     filterToFinalOnly: filterToFinalOnly
@@ -260,12 +266,12 @@ actor CodexStorageService {
 
             transcriptCache[cacheKey] = CachedTranscript(
                 modifiedAt: modifiedAt,
-                parsedEndOffset: loaded.endOffset,
-                tailSignature: (try? TranscriptTailReader.signature(of: transcriptURL, upTo: loaded.endOffset)) ?? Data(),
-                messages: loaded.messages,
+                parsedEndOffset: result.endOffset,
+                tailSignature: (try? TranscriptTailReader.signature(of: transcriptURL, upTo: result.endOffset)) ?? Data(),
+                loaded: result.loaded,
                 filterToFinalOnly: filterToFinalOnly
             )
-            return loaded.messages
+            return result.loaded
         }
     }
 
@@ -275,7 +281,7 @@ actor CodexStorageService {
         to cached: CachedTranscript,
         url: URL,
         filterToFinalOnly: Bool
-    ) -> (messages: [TranscriptMessage], endOffset: Int)? {
+    ) -> (loaded: LoadedTranscript, endOffset: Int)? {
         guard cached.parsedEndOffset > 0,
               !cached.tailSignature.isEmpty,
               let signature = try? TranscriptTailReader.signature(of: url, upTo: cached.parsedEndOffset),
@@ -293,14 +299,18 @@ actor CodexStorageService {
 
         let data = (try? handle.read(upToCount: fileSize - cached.parsedEndOffset)) ?? Data()
         guard let lastNewline = data.lastIndex(of: 0x0A) else {
-            return ([], cached.parsedEndOffset)
+            return (LoadedTranscript(messages: [], newestAssistantTimestamp: nil), cached.parsedEndOffset)
         }
-        let known = Set(cached.messages.map(\.id))
-        let messages = CodexTranscriptParser.parseTranscript(
+        let known = Set(cached.loaded.messages.map(\.id))
+        let parsed = CodexTranscriptParser.parseTranscript(
             data: Data(data[...lastNewline]),
             sessionID: CodexTranscriptParser.sessionID(from: url)
-        ).filter { !known.contains($0.id) && !(filterToFinalOnly && $0.isIntermediate) }
-        return (messages, cached.parsedEndOffset + lastNewline + 1)
+        )
+        let loaded = LoadedTranscript(
+            messages: parsed.filter { !known.contains($0.id) && !(filterToFinalOnly && $0.isIntermediate) },
+            newestAssistantTimestamp: parsed.newestAssistantTimestamp
+        )
+        return (loaded, cached.parsedEndOffset + lastNewline + 1)
     }
 
     // Collect the newest `targetCount` messages (after the optional
@@ -311,15 +321,18 @@ actor CodexStorageService {
         url: URL,
         targetCount: Int,
         filterToFinalOnly: Bool
-    ) throws -> (messages: [TranscriptMessage], endOffset: Int) {
+    ) throws -> (loaded: LoadedTranscript, endOffset: Int) {
         let sessionID = CodexTranscriptParser.sessionID(from: url)
         var messageLines: [Data] = []
+        var newestAssistantTimestamp: Date?
         let endOffset = try BackwardLineReader.forEachLine(of: url) { line, distanceFromEnd in
             if Self.mayHoldMessage(line) {
-                let isWanted = CodexTranscriptParser
-                    .parseTranscript(data: line, sessionID: sessionID)
-                    .contains { !(filterToFinalOnly && $0.isIntermediate) }
-                if isWanted { messageLines.append(Data(line)) }
+                let messages = CodexTranscriptParser.parseTranscript(data: line, sessionID: sessionID)
+                // Newest first, so the first one found is the newest.
+                newestAssistantTimestamp = newestAssistantTimestamp ?? messages.newestAssistantTimestamp
+                if messages.contains(where: { !(filterToFinalOnly && $0.isIntermediate) }) {
+                    messageLines.append(Data(line))
+                }
             }
             if messageLines.count >= targetCount { return false }
             return messageLines.isEmpty || distanceFromEnd < maximumScanBytes
@@ -328,7 +341,11 @@ actor CodexStorageService {
         // Parsed again as one block, in file order: exact duplicates are told
         // apart by a counter that spans a single parse.
         let block = Data(messageLines.reversed().joined(separator: Data([0x0A])))
-        return (CodexTranscriptParser.parseTranscript(data: block, sessionID: sessionID), endOffset)
+        let loaded = LoadedTranscript(
+            messages: CodexTranscriptParser.parseTranscript(data: block, sessionID: sessionID),
+            newestAssistantTimestamp: newestAssistantTimestamp
+        )
+        return (loaded, endOffset)
     }
 
     // Skips decoding the multi-megabyte tool outputs and compaction records

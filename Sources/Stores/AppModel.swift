@@ -448,14 +448,12 @@ final class AppModel {
         }
     }
 
-    // Whether to filter out intermediate (tool-use / non-final-phase)
-    // assistant messages from the transcript view. Default FALSE — the
-    // full stream (all assistant turns, cap
-    // TranscriptDisplayLimits.messageCapIncludingIntermediates = 50) is
-    // what people expect to see on first run; the "final answers only"
-    // view is opt-in. Toggling it on drops intermediate turns so each
-    // visible row is a complete user→assistant handoff, and shrinks the
-    // cap (messageCapFinalOnly = 10) to match the higher density.
+    // Hides narration of work in progress, leaving what the agent has to tell
+    // the user: replies that end a turn, questions, and full answers given
+    // along the way. Each parser decides which is which. Default FALSE: the
+    // full stream (cap TranscriptDisplayLimits.messageCapIncludingIntermediates
+    // = 50) is what people expect on first run. When on, the cap shrinks to
+    // messageCapFinalOnly = 10, since each row says more.
     var showOnlyFinalAssistantMessages: Bool {
         didSet {
             guard oldValue != showOnlyFinalAssistantMessages else { return }
@@ -463,9 +461,12 @@ final class AppModel {
             // The cache key in both storage services tracks
             // filterToFinalOnly, so the next loadTranscript call will
             // re-tail-load with the new mode rather than returning
-            // stale cached results. Trigger a refresh of the currently
-            // selected session immediately so the user sees the change.
-            if let id = selectedSessionID {
+            // stale cached results. The selected session refreshes so the
+            // user sees the change. Live Speak sessions refresh too, because
+            // a load already running for the old setting is discarded when it
+            // lands, and whatever it found would otherwise wait for the
+            // file's next change.
+            for id in liveReadSessionIDs.union([selectedSessionID].compactMap(\.self)) {
                 Task { [weak self] in
                     await self?.refreshTranscript(for: id, showLoadingState: false)
                 }
@@ -529,6 +530,8 @@ final class AppModel {
     // phase dropped the aborted prompt, slid the 50-message window
     // back by one, and spoke a message from hours earlier). Arrivals
     // must beat BOTH tests: unknown ID and newer than this frontier.
+    // Messages the narration filter hides count too, so turning it off
+    // doesn't make them arrivals.
     @ObservationIgnored private var assistantTimestampFrontierBySession: [SessionSummary.ID: Date] = [:]
     // Per-session "what mtime had this session when the user last had
     // it on screen" — drives the sidebar's unseen-activity badge.
@@ -942,8 +945,13 @@ final class AppModel {
                 // Seed the temporal frontier too; absent (empty session)
                 // it stays unset and the first reply is newer than
                 // .distantPast, so it still speaks.
-                if let newest = assistantMessages.map(\.timestamp).max() {
-                    assistantTimestampFrontierBySession[selectedSessionID] = newest
+                // An earlier load may already have moved it past messages the
+                // filter hides, so it only ever moves forward.
+                if let newest = assistantMessages.newestAssistantTimestamp {
+                    assistantTimestampFrontierBySession[selectedSessionID] = max(
+                        newest,
+                        assistantTimestampFrontierBySession[selectedSessionID] ?? newest
+                    )
                 }
             }
             liveReadSessionIDs.insert(selectedSessionID)
@@ -1286,21 +1294,25 @@ final class AppModel {
             // Route to the correct backend based on the session's
             // source. Each backend's parser knows the on-disk schema
             // for its own CLI.
-            let loadedTranscript: [TranscriptMessage]
+            let filterToFinalOnly = showOnlyFinalAssistantMessages
+            let loaded: LoadedTranscript
             switch session.source {
             case .claude:
-                loadedTranscript = try await storageService.loadTranscript(
+                loaded = try await storageService.loadTranscript(
                     for: session,
-                    filterToFinalOnly: showOnlyFinalAssistantMessages
+                    filterToFinalOnly: filterToFinalOnly
                 )
             case .codex:
-                loadedTranscript = try await codexStorageService.loadTranscript(
+                loaded = try await codexStorageService.loadTranscript(
                     for: session,
-                    filterToFinalOnly: showOnlyFinalAssistantMessages
+                    filterToFinalOnly: filterToFinalOnly
                 )
             }
+            let loadedTranscript = loaded.messages
             PerfLog.mark("AppModel.refreshTranscript loaded count=\(loadedTranscript.count)")
-            guard !Task.isCancelled else {
+            // The setting's didSet has already started a load that replaces
+            // one made for its old value.
+            guard !Task.isCancelled, filterToFinalOnly == showOnlyFinalAssistantMessages else {
                 return
             }
 
@@ -1356,7 +1368,7 @@ final class AppModel {
             // Two tests, both required. Set membership alone is not
             // "new": the rolling window can slide BACKWARD (rewind
             // rewrites the prefix; escape drops the aborted prompt;
-            // the intermediates filter toggle widens the window), and
+            // the narration filter toggle widens the window), and
             // messages scrolling in from the past would replay. The
             // frontier is strictly `>`: a same-instant message in the
             // same commit batch passes (the frontier only advances
@@ -1380,10 +1392,10 @@ final class AppModel {
 
             knownAssistantMessageIDsBySession[sessionID] = latestAssistantIDs
             // Advance the frontier past everything just observed —
-            // including messages that were only seeded, never spoken —
-            // and never move it backward (a backfilled window's max can
+            // including messages that were only seeded, or that the filter
+            // left out — and never move it backward (a backfilled window's max can
             // be older than what we've already seen).
-            if let newestObserved = assistantMessages.map(\.timestamp).max(), newestObserved > frontier {
+            if let newestObserved = loaded.newestAssistantTimestamp, newestObserved > frontier {
                 assistantTimestampFrontierBySession[sessionID] = newestObserved
             }
         } catch is CancellationError {

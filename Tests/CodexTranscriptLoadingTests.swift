@@ -77,7 +77,7 @@ struct CodexTranscriptLoadingTests {
             transcriptURL: url
         )
         try await body(url) { finalOnly in
-            try await service.loadTranscript(for: session, filterToFinalOnly: finalOnly).map(\.text)
+            try await service.loadTranscript(for: session, filterToFinalOnly: finalOnly).messages.map(\.text)
         }
     }
 

@@ -22,7 +22,7 @@ struct ClaudeStorageServiceTests {
         let sessions = try await service.loadSessions()
         let session = try #require(sessions.first)
 
-        let initialMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false)
+        let initialMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
         #expect(initialMessages.map(\.id) == ["user-1", "assistant-1"])
 
         // Appending a new line exercises the incremental tail-parse path: the
@@ -36,7 +36,7 @@ struct ClaudeStorageServiceTests {
         try handle.write(contentsOf: Data(appendedLine.utf8))
         try handle.close()
 
-        let updatedMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false)
+        let updatedMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
         #expect(updatedMessages.map(\.id) == ["user-1", "assistant-1", "user-2"])
         #expect(updatedMessages.last?.text == "Follow-up prompt.")
     }
@@ -67,7 +67,7 @@ struct ClaudeStorageServiceTests {
         let sessions = try await service.loadSessions()
         let session = try #require(sessions.first)
 
-        let initialMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false)
+        let initialMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
         #expect(initialMessages.map(\.id) == ["user-1", "assistant-1"])
 
         func append(_ text: String) throws {
@@ -83,14 +83,14 @@ struct ClaudeStorageServiceTests {
         try await Task.sleep(for: .milliseconds(50))  // ensure mtime advances
         try append(String(appendedLine[..<splitIndex]))
 
-        let midMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false)
+        let midMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
         #expect(midMessages.map(\.id) == ["user-1", "assistant-1"])
 
         // Complete the straddling line and add one more full record.
         try await Task.sleep(for: .milliseconds(50))
         try append(String(appendedLine[splitIndex...]) + secondAppendedLine)
 
-        let finalMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false)
+        let finalMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
         #expect(finalMessages.map(\.id) == ["user-1", "assistant-1", "user-2", "user-3"])
     }
 
@@ -129,7 +129,7 @@ struct ClaudeStorageServiceTests {
         // the incremental path.
         try await Task.sleep(for: .milliseconds(50))
         try append(#"{"type":"user","uuid":"user-aborted","timestamp":"2026-04-17T17:00:02Z","sessionId":"session-1","message":{"role":"user","content":"Draft with a mistake."}}"# + "\n")
-        let midMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false)
+        let midMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
         #expect(midMessages.map(\.id) == ["user-1", "assistant-1", "user-aborted"])
 
         // Escape-edit: marker + edited resend arrive in the next
@@ -140,7 +140,7 @@ struct ClaudeStorageServiceTests {
             + #"{"type":"user","uuid":"user-edited","timestamp":"2026-04-17T17:00:09Z","sessionId":"session-1","message":{"role":"user","content":"Draft, corrected."}}"# + "\n"
         )
 
-        let finalMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false)
+        let finalMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
         #expect(finalMessages.map(\.id) == ["user-1", "assistant-1", "user-edited"])
     }
 
@@ -163,7 +163,7 @@ struct ClaudeStorageServiceTests {
         let sessions = try await service.loadSessions()
         let session = try #require(sessions.first)
 
-        _ = try await service.loadTranscript(for: session, filterToFinalOnly: false)
+        _ = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
 
         // Simulate a rewind / fork / in-place edit by replacing the file with
         // strictly larger but entirely different content. The cache thinks the
@@ -173,7 +173,7 @@ struct ClaudeStorageServiceTests {
         try await Task.sleep(for: .milliseconds(50))
         try rewrittenTranscript.write(to: transcriptURL, atomically: true, encoding: .utf8)
 
-        let updatedMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false)
+        let updatedMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
         #expect(updatedMessages.map(\.id) == ["user-A", "assistant-A", "user-B"])
         #expect(updatedMessages.last?.text == "Follow-up on the new branch.")
     }
@@ -365,7 +365,7 @@ struct ClaudeStorageServiceTests {
         let sessions = try await service.loadSessions()
         let session = try #require(sessions.first)
 
-        let messages = try await service.loadTranscript(for: session, filterToFinalOnly: false)
+        let messages = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
         #expect(messages.count == TranscriptDisplayLimits.messageCapIncludingIntermediates)
         // Last `cap` of `total` → starts at id index (total - cap).
         let firstReturnedIndex = total - TranscriptDisplayLimits.messageCapIncludingIntermediates
@@ -398,7 +398,7 @@ struct ClaudeStorageServiceTests {
         let sessions = try await service.loadSessions()
         let session = try #require(sessions.first)
 
-        let initial = try await service.loadTranscript(for: session, filterToFinalOnly: false)
+        let initial = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
         #expect(initial.count == TranscriptDisplayLimits.messageCapIncludingIntermediates)
         #expect(initial.first?.id == "msg-0")
         #expect(initial.last?.id == "msg-\(initialCount - 1)")
@@ -415,7 +415,7 @@ struct ClaudeStorageServiceTests {
         try handle.write(contentsOf: Data(appendBlock.utf8))
         try handle.close()
 
-        let updated = try await service.loadTranscript(for: session, filterToFinalOnly: false)
+        let updated = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
         #expect(updated.count == TranscriptDisplayLimits.messageCapIncludingIntermediates)
         // Window slid forward by `extra`: oldest five are dropped.
         #expect(updated.first?.id == "msg-\(extra)")
@@ -457,7 +457,7 @@ struct ClaudeStorageServiceTests {
         let sessions = try await service.loadSessions()
         let session = try #require(sessions.first)
 
-        let messages = try await service.loadTranscript(for: session, filterToFinalOnly: true)
+        let messages = try await service.loadTranscript(for: session, filterToFinalOnly: true).messages
         #expect(messages.count == TranscriptDisplayLimits.messageCapFinalOnly)
         // 12 finals (indices 15..26), last 10 → indices 17..26.
         #expect(messages.first?.id == "msg-17")

@@ -1493,6 +1493,100 @@ struct AppModelTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    @MainActor
+    func changingTheNarrationSettingNeitherReplaysNorSkips(isSelected: Bool) async throws {
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-AppModelTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        func reply(_ id: String, stopReason: String, second: Int) -> String {
+            #"{"type":"assistant","uuid":"\#(id)","timestamp":"2026-12-31T17:00:\#(String(format: "%02d", second))Z","sessionId":"live","message":{"id":"m-\#(id)","role":"assistant","stop_reason":"\#(stopReason)","content":[{"type":"text","text":"Reply \#(id)."}]}}"# + "\n"
+        }
+        // Follows each narration line, as in a real transcript.
+        func toolCall(for id: String, second: Int) -> String {
+            #"{"type":"assistant","uuid":"\#(id)-call","timestamp":"2026-12-31T17:00:\#(String(format: "%02d", second))Z","sessionId":"live","message":{"id":"m-\#(id)","role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t-\#(id)","name":"Bash","input":{}}]}}"# + "\n"
+        }
+        func prompt(session: String) -> String {
+            #"{"type":"user","uuid":"prompt-\#(session)","timestamp":"2026-12-31T17:00:00Z","sessionId":"\#(session)","cwd":"/x","message":{"role":"user","content":"Go."}}"# + "\n"
+        }
+        let liveURL = projectDirectory.appendingPathComponent("live.jsonl", isDirectory: false)
+        try (prompt(session: "live") + reply("first", stopReason: "end_turn", second: 1))
+            .write(to: liveURL, atomically: true, encoding: .utf8)
+        try prompt(session: "other").write(
+            to: projectDirectory.appendingPathComponent("other.jsonl", isDirectory: false),
+            atomically: true,
+            encoding: .utf8
+        )
+        func append(_ text: String) throws {
+            let handle = try FileHandle(forWritingTo: liveURL)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(text.utf8))
+        }
+
+        let selectedWatcher = FakeTranscriptFileWatcher()
+        let liveReadWatcher = FakeTranscriptFileWatcher()
+        let fakeDriver = FakeSpeechBackendDriver(
+            availableVoices: [SpeechVoiceOption(id: "system.voice", name: "System", language: "en-US")]
+        )
+        let controller = SpeechController(systemVoiceDriver: fakeDriver)
+        let model = AppModel(
+            storageService: ClaudeStorageService(projectsRoot: projectsRoot),
+            codexStorageService: sandboxedCodexStorageService(),
+            speechController: controller,
+            userDefaults: InMemoryUserDefaults(),
+            selectedTranscriptWatcher: selectedWatcher,
+            liveReadWatcherFactory: { liveReadWatcher },
+            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
+        )
+        model.showOnlyFinalAssistantMessages = true
+        await model.start()
+        try await waitUntil { model.sessions.count == 2 }
+        model.selectedSessionID = "live"
+        try await waitUntil { model.transcriptState.messages(for: "live").count == 2 }
+        model.setLiveReadEnabled(true)
+        if !isSelected {
+            model.selectedSessionID = "other"
+            try await waitUntil { model.transcriptState.messages(for: "other").count == 1 }
+        }
+        let watcher = isSelected ? selectedWatcher : liveReadWatcher
+        func queuedIDs() -> [String] {
+            [controller.currentMessageID].compactMap(\.self) + controller.queue.map(\.id)
+        }
+
+        // Narration hidden by the filter, then a reply that shows it was read.
+        try append(
+            reply("hidden-1", stopReason: "tool_use", second: 2) + toolCall(for: "hidden-1", second: 3)
+                + reply("second", stopReason: "end_turn", second: 4)
+                + reply("hidden-2", stopReason: "tool_use", second: 5) + toolCall(for: "hidden-2", second: 6)
+        )
+        watcher.emitChange()
+        try await waitUntil { queuedIDs() == ["second"] }
+
+        // Turned off with a reply on disk that no refresh has seen yet: that
+        // one is spoken, the narration hidden so far is not.
+        try append(reply("third", stopReason: "end_turn", second: 7))
+        model.showOnlyFinalAssistantMessages = false
+        try await waitUntil { queuedIDs().contains("third") }
+        #expect(queuedIDs() == ["second", "third"])
+
+        // Narration is spoken from here on, and turning the filter back on
+        // repeats nothing.
+        try append(reply("narration", stopReason: "tool_use", second: 8) + toolCall(for: "narration", second: 9))
+        watcher.emitChange()
+        try await waitUntil { queuedIDs().contains("narration") }
+        try append(reply("fourth", stopReason: "end_turn", second: 10))
+        model.showOnlyFinalAssistantMessages = true
+        try await waitUntil { queuedIDs().contains("fourth") }
+        #expect(queuedIDs() == ["second", "third", "narration", "fourth"])
+    }
+
     @Test
     @MainActor
     func enablingLiveSpeakOnTwoSessionsReadsArrivalsFromBoth() async throws {

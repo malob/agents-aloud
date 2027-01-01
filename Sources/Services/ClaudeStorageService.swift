@@ -452,7 +452,7 @@ actor ClaudeStorageService {
     func loadTranscript(
         for session: SessionSummary,
         filterToFinalOnly: Bool
-    ) throws -> [TranscriptMessage] {
+    ) throws -> LoadedTranscript {
         try PerfLog.time("Storage.loadTranscript") {
             // URL caches resourceValues on the instance, which would make
             // mtime/fileSize reads stale when loadTranscript is invoked
@@ -474,7 +474,7 @@ actor ClaudeStorageService {
                cached.filterToFinalOnly == filterToFinalOnly {
                 if cached.modifiedAt == modifiedAt {
                     PerfLog.mark("Storage.loadTranscript cacheHit")
-                    return cached.messages
+                    return cached.loaded
                 }
 
                 // Incremental path: Claude Code writes JSONL append-only, so when
@@ -516,18 +516,25 @@ actor ClaudeStorageService {
                     let appendedFiltered = filterToFinalOnly
                         ? appended.messages.filter { !$0.isIntermediate }
                         : appended.messages
-                    let merged = mergeInTimestampOrder(cached.messages, appendedFiltered)
+                    let merged = mergeInTimestampOrder(cached.loaded.messages, appendedFiltered)
                     let capped = Array(merged.suffix(messageCap))
+                    let loaded = LoadedTranscript(
+                        messages: capped,
+                        newestAssistantTimestamp: [
+                            cached.loaded.newestAssistantTimestamp,
+                            appended.messages.newestAssistantTimestamp,
+                        ].compactMap(\.self).max()
+                    )
                     let newSignature = (try? TranscriptTailReader.signature(of: transcriptURL, upTo: appended.endOffset)) ?? Data()
                     transcriptCache[cacheKey] = CachedTranscript(
                         modifiedAt: modifiedAt,
                         parsedEndOffset: appended.endOffset,
                         tailSignature: newSignature,
-                        messages: capped,
+                        loaded: loaded,
                         filterToFinalOnly: filterToFinalOnly
                     )
                     PerfLog.mark("Storage.loadTranscript incremental appended=\(appended.messages.count) capped=\(capped.count) filterFinalOnly=\(filterToFinalOnly)")
-                    return capped
+                    return loaded
                 }
             }
 
@@ -548,10 +555,10 @@ actor ClaudeStorageService {
                 modifiedAt: modifiedAt,
                 parsedEndOffset: tailLoad.endOffset,
                 tailSignature: signature,
-                messages: tailLoad.messages,
+                loaded: tailLoad.loaded,
                 filterToFinalOnly: filterToFinalOnly
             )
-            return tailLoad.messages
+            return tailLoad.loaded
         }
     }
 
@@ -567,12 +574,13 @@ actor ClaudeStorageService {
         url: URL,
         targetCount: Int,
         filterToFinalOnly: Bool
-    ) throws -> (messages: [TranscriptMessage], endOffset: Int) {
+    ) throws -> (loaded: LoadedTranscript, endOffset: Int) {
+        let nothing = LoadedTranscript(messages: [], newestAssistantTimestamp: nil)
         var windowSize = Self.initialTailWindowBytes
         while true {
             let window = try TranscriptTailReader.readTrailingWindow(url: url, windowSize: windowSize)
             if window.data.isEmpty {
-                if window.coversWholeFile { return ([], window.endOffset) }
+                if window.coversWholeFile { return (nothing, window.endOffset) }
                 // Single record longer than the window — widen.
                 windowSize = max(windowSize * 2, windowSize + Self.initialTailWindowBytes)
                 continue
@@ -581,7 +589,7 @@ actor ClaudeStorageService {
                 // Should not happen given the line-boundary trim, but if
                 // the file contains invalid UTF-8 in the middle of the
                 // window, widen and retry.
-                if window.coversWholeFile { return ([], window.endOffset) }
+                if window.coversWholeFile { return (nothing, window.endOffset) }
                 windowSize *= 2
                 continue
             }
@@ -590,7 +598,11 @@ actor ClaudeStorageService {
                 ? allMessages.filter { !$0.isIntermediate }
                 : allMessages
             if filtered.count >= targetCount || window.coversWholeFile {
-                return (Array(filtered.suffix(targetCount)), window.endOffset)
+                let loaded = LoadedTranscript(
+                    messages: Array(filtered.suffix(targetCount)),
+                    newestAssistantTimestamp: allMessages.newestAssistantTimestamp
+                )
+                return (loaded, window.endOffset)
             }
             windowSize *= 2
         }
@@ -756,7 +768,7 @@ private struct CachedTranscript {
     // line in flight.
     let parsedEndOffset: Int
     let tailSignature: Data
-    let messages: [TranscriptMessage]
+    let loaded: LoadedTranscript
     // Mode this entry was produced under. The tail-loader widens
     // until it has enough post-filter messages for the right cap;
     // a cache entry produced for the other mode can't satisfy
