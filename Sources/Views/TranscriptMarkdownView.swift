@@ -62,7 +62,29 @@ struct TranscriptMarkdownView: View, Equatable {
 
     private func markdownBody(_ text: String) -> some View {
         StructuredText(markdown: text)
+            .textual.imageAttachmentLoader(ImagesStayUnloaded())
             .font(.body)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// Leaves images as their description. Textual would otherwise download them as
+// soon as a message is on screen, and an address can carry anything that was in
+// the conversation to whoever runs the site. Local files are refused too: a
+// path can point at a network share.
+private struct ImagesStayUnloaded: AttachmentLoader {
+    typealias Attachment = NoImage
+
+    struct Refused: Error {}
+
+    // Required by the protocol; never made.
+    struct NoImage: Textual.Attachment {
+        var description: String { "" }
+        var body: some View { EmptyView() }
+        func sizeThatFits(_: ProposedViewSize, in _: TextEnvironmentValues) -> CGSize { .zero }
+    }
+
+    func attachment(for _: URL, text _: String, environment _: ColorEnvironmentValues) async throws -> NoImage {
+        throw Refused()
     }
 }
