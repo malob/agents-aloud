@@ -29,11 +29,10 @@ enum TranscriptTailReader {
         // ending just after a '\n'. Empty if the file is empty or the
         // requested window held no complete records.
         let data: Data
-        let fileSize: Int
         // Absolute file offset one past the last byte included in
         // `data` (just after its final newline). Cache bookkeeping
-        // that resumes incremental reads must use THIS, not
-        // `fileSize`: the file can grow between our stat and read,
+        // that resumes incremental reads must use THIS, not the
+        // file's size: the file can grow between our stat and read,
         // and the window deliberately excludes any trailing partial
         // line. Equals the resume point even when `data` is empty.
         let endOffset: Int
@@ -80,7 +79,7 @@ enum TranscriptTailReader {
         let values = try url.resourceValues(forKeys: [.fileSizeKey])
         let fileSize = values.fileSize ?? 0
         if fileSize == 0 {
-            return Window(data: Data(), fileSize: 0, endOffset: 0, coversWholeFile: true)
+            return Window(data: Data(), endOffset: 0, coversWholeFile: true)
         }
 
         let handle = try FileHandle(forReadingFrom: url)
@@ -92,7 +91,7 @@ enum TranscriptTailReader {
         // concurrently; reading to the live EOF would make the window
         // inconsistent with the size callers cache alongside it.
         guard let raw = try handle.read(upToCount: fileSize - offset), !raw.isEmpty else {
-            return Window(data: Data(), fileSize: fileSize, endOffset: offset, coversWholeFile: offset == 0)
+            return Window(data: Data(), endOffset: offset, coversWholeFile: offset == 0)
         }
 
         // Drop the partial first line so the kept slice starts at a
@@ -104,7 +103,7 @@ enum TranscriptTailReader {
             bodyStart = raw.startIndex
         } else {
             guard let firstNewline = raw.firstIndex(of: 0x0A) else {
-                return Window(data: Data(), fileSize: fileSize, endOffset: offset, coversWholeFile: false)
+                return Window(data: Data(), endOffset: offset, coversWholeFile: false)
             }
             bodyStart = raw.index(after: firstNewline)
         }
@@ -114,11 +113,11 @@ enum TranscriptTailReader {
         // yields empty data; coversWholeFile still reflects whether
         // widening could help.
         guard let lastNewline = raw[bodyStart...].lastIndex(of: 0x0A) else {
-            return Window(data: Data(), fileSize: fileSize, endOffset: offset, coversWholeFile: offset == 0)
+            return Window(data: Data(), endOffset: offset, coversWholeFile: offset == 0)
         }
 
         let kept = raw[bodyStart...lastNewline]
         let endOffset = offset + lastNewline + 1  // raw.startIndex == 0 for fresh Data
-        return Window(data: Data(kept), fileSize: fileSize, endOffset: endOffset, coversWholeFile: offset == 0)
+        return Window(data: Data(kept), endOffset: endOffset, coversWholeFile: offset == 0)
     }
 }

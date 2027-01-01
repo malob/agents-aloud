@@ -47,7 +47,6 @@ struct CodexThreadDatabaseTests {
         let sessions = try await makeCodexStorageService(databaseURL: dbURL).loadSessions()
         let session = try #require(sessions.first)
         #expect(session.summary == "Debug speech rewriting")
-        #expect(session.firstPrompt == firstPrompt)
     }
 
     @Test
@@ -115,7 +114,6 @@ struct CodexThreadDatabaseTests {
         #expect(after.summary == "After rename")
         #expect(after.id == before.id)
         #expect(after.modifiedAt == before.modifiedAt)
-        #expect(after.firstPrompt == before.firstPrompt)
         #expect(after.transcriptURL == before.transcriptURL)
     }
 

@@ -67,7 +67,6 @@ actor ClaudeStorageService {
         return SessionSummary(
             id: live.sessionID,
             summary: live.name ?? cached?.summary ?? "New session",
-            firstPrompt: cached?.firstPrompt,
             modifiedAt: cached?.modifiedAt ?? live.startedAt,
             lastActivityAt: cached?.lastActivityAt,
             projectPath: cached?.projectPath ?? live.cwd,
@@ -105,7 +104,6 @@ actor ClaudeStorageService {
             return SessionSummary(
                 id: live.sessionID,
                 summary: live.name ?? "New session",
-                firstPrompt: nil,
                 modifiedAt: live.startedAt,
                 projectPath: live.cwd,
                 transcriptURL: expectedURL,
@@ -119,13 +117,10 @@ actor ClaudeStorageService {
             modifiedAt: modifiedAt,
             needsTitle: live.name == nil
         ) else {
-            // The artifact filter rejected the file's content (e.g.
-            // nothing speakable yet) — but a live session is never an
-            // artifact; placeholder until real content lands.
+            // Nothing said yet: a placeholder until real content lands.
             return SessionSummary(
                 id: live.sessionID,
                 summary: live.name ?? "New session",
-                firstPrompt: nil,
                 modifiedAt: modifiedAt,
                 projectPath: live.cwd,
                 transcriptURL: transcriptURL,
@@ -137,7 +132,6 @@ actor ClaudeStorageService {
             source: summary.source,
             id: summary.id,
             summary: live.name ?? summary.summary,
-            firstPrompt: summary.firstPrompt,
             modifiedAt: summary.modifiedAt,
             lastActivityAt: summary.lastActivityAt,
             projectPath: summary.projectPath,

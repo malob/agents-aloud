@@ -123,7 +123,6 @@ struct ClaudeTranscriptParserTests {
         #expect(summary != nil)
         #expect(summary?.id == "session-123")
         #expect(summary?.summary == "Custom Title")
-        #expect(summary?.firstPrompt == "Please review this branch.")
         #expect(summary?.projectPath == "/Users/malo/Code/project")
     }
 
@@ -138,7 +137,6 @@ struct ClaudeTranscriptParserTests {
             modifiedAt: Date(timeIntervalSince1970: 1_713_374_400)
         )
 
-        #expect(summary?.firstPrompt == "Real first prompt")
         #expect(summary?.summary == "Real first prompt")
     }
 
@@ -253,7 +251,6 @@ struct ClaudeTranscriptParserTests {
         let summary = SessionSummary(
             id: "session-123",
             summary: "New session",
-            firstPrompt: nil,
             modifiedAt: modifiedAt,
             projectPath: "/tmp/project",
             transcriptURL: URL(fileURLWithPath: "/tmp/project/session-123.jsonl")

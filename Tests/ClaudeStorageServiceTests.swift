@@ -723,7 +723,6 @@ struct ClaudeStorageServiceTests {
         )
 
         let session = try #require(try await ClaudeStorageService(projectsRoot: projectsRoot).loadSessions().first)
-        #expect(session.firstPrompt == "First\(separator)prompt")
         #expect(session.summary == "First\(separator)prompt")
         #expect(session.lastActivityAt == ISO8601DateFormatter().date(from: "2026-12-31T20:05:00Z"))
     }

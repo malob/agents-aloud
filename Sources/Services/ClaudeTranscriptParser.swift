@@ -104,13 +104,8 @@ enum ClaudeTranscriptParser {
         }
     }
 
-    // Returns nil when the file is a dead-artifact session — no user turns,
-    // no assistant turns. This primarily catches the tiny
-    // one-line JSONLs that `claude --print --no-session-persistence` writes
-    // to `~/.claude/projects/-private-var-folders-.../` containing only an
-    // `ai-title` record. Our own Claude-CLI speech rewriter produces one
-    // per invocation; without this filter the sidebar floods with
-    // 0-message "sessions" titled after whatever message was rewritten.
+    // Returns nil when the file has no messages to show yet, only titles and
+    // other bookkeeping.
     static func summarizeTranscript(
         _ rawTranscript: String,
         fileURL: URL,
@@ -180,9 +175,6 @@ enum ClaudeTranscriptParser {
 
         logDroppedLineCount(droppedLineCount, operation: "summarize")
 
-        // Drop sessions that are purely metadata (ai-title / custom-title
-        // without any real turns). See the comment on this function for the
-        // motivating case.
         guard lastActivityAt != nil else {
             return nil
         }
@@ -196,7 +188,7 @@ enum ClaudeTranscriptParser {
         // scanner's whole-file first-occurrence ordering resolves user
         // intent. (This window's text is head + tail, not contiguous,
         // so no ordering rule is sound here.) The window accumulator
-        // survives as the fallback for callers with no scan result,
+        // survives as the fallback for when there is no scan result,
         // and either custom-title form still beats ai-title.
         let resolvedSummary =
             normalized(deepScannedCustomTitle)
@@ -208,7 +200,6 @@ enum ClaudeTranscriptParser {
         return SessionSummary(
             id: sessionID,
             summary: resolvedSummary,
-            firstPrompt: firstPrompt,
             modifiedAt: modifiedAt,
             lastActivityAt: lastActivityAt,
             projectPath: projectPath ?? fallbackProjectPath,

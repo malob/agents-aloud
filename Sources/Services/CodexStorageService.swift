@@ -67,7 +67,6 @@ actor CodexStorageService {
             source: .codex,
             id: row.id,
             summary: deriveTitle(row: row),
-            firstPrompt: row.firstUserMessage.isEmpty ? nil : row.firstUserMessage,
             modifiedAt: row.updatedAt,
             projectPath: row.cwd,
             transcriptURL: URL(fileURLWithPath: row.rolloutPath)

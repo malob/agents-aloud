@@ -2,14 +2,11 @@ import Foundation
 
 struct SessionSummary: Identifiable, Hashable {
     // Where this transcript came from. Drives sidebar visuals (per-row
-    // source icon, filter chip behavior) and lets the unified
-    // storage layer route loadTranscript() to the right backend.
-    // Default-defaulted to .claude for migration ease — old call
-    // sites and tests don't have to be touched all at once.
+    // source icon, filter chip behavior) and which storage service
+    // loads the transcript.
     let source: TranscriptSource
     let id: String
     let summary: String
-    let firstPrompt: String?
     // When the transcript last changed: the file's mtime for Claude,
     // Codex's own record of it for Codex.
     let modifiedAt: Date?
@@ -37,7 +34,6 @@ struct SessionSummary: Identifiable, Hashable {
         source: TranscriptSource = .claude,
         id: String,
         summary: String,
-        firstPrompt: String?,
         modifiedAt: Date?,
         // Defaulted so the Codex path and test fixtures — neither of
         // which has bookkeeping records to filter — keep mtime
@@ -50,7 +46,6 @@ struct SessionSummary: Identifiable, Hashable {
         self.source = source
         self.id = id
         self.summary = summary
-        self.firstPrompt = firstPrompt
         self.modifiedAt = modifiedAt
         self.lastActivityAt = lastActivityAt
         self.projectPath = projectPath

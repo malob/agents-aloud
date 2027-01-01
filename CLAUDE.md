@@ -241,10 +241,9 @@ Sources/
     held; skipping it would end that session's Live Speak.
   - cwd → `~/.claude/projects/` directory mapping replaces every
     non-alphanumeric with '-' (so `/.config` produces a double dash).
-  - Live sessions bypass the recency window in AppModel's floor
-    logic, and a registry-directory watcher makes launches/exits
-    appear instantly; busy/idle flips rewrite files in place (no
-    directory vnode event) and ride the 5s poll instead.
+  - A registry-directory watcher makes launches/exits appear instantly;
+    busy/idle flips rewrite files in place (no directory vnode event) and
+    ride the 5s poll instead.
   See: [ClaudeSessionRegistry.swift](Sources/Services/ClaudeSessionRegistry.swift)
 
 - **Live Speak "new message" = unknown ID AND newer than the

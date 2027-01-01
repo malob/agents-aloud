@@ -92,7 +92,6 @@ struct CodexTranscriptLoadingTests {
             source: .codex,
             id: "thread",
             summary: "Thread",
-            firstPrompt: nil,
             modifiedAt: nil,
             projectPath: "/tmp",
             transcriptURL: url
