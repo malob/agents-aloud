@@ -162,6 +162,11 @@ Sources/
   feature is turned off by name. Before adding or removing one, list what's left
   by pointing the CLI at a local fake provider.
 
+- **Rewriter logs carry no message text and nothing a CLI printed**, because
+  either can quote a conversation and the system log isn't private. Each rewrite
+  logs one line with a category, exit status and sizes (`RewriterCLI.log`).
+  The CLI's own words go in the on-screen notice only.
+
 - **Claude rewrites launch with `--safe-mode`.** It keeps the user's CLAUDE.md,
   hooks and plugins out of the prompt and is the leanest mode that still uses
   their subscription; `--bare` needs an API key.

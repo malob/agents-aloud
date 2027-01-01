@@ -1,7 +1,54 @@
 import Foundation
+import OSLog
 
 // What the two command-line rewriters share.
 enum RewriterCLI {
+    struct Failure: Error, Equatable {
+        // For the log, which must not quote messages or what a CLI printed.
+        enum Category: String {
+            case cancelled
+            case notFound = "command not found"
+            case launch = "couldn't start"
+            case input = "closed its input"
+            case timeLimit = "time limit"
+            case connection = "connection"
+            case service = "error from the service"
+            case exit = "exited early"
+            case output = "unusable output"
+        }
+
+        let category: Category
+        var exitStatus: Int32?
+        // In words for the user. Can quote the CLI, so it's shown, not logged.
+        let reason: String
+
+        static let cancelled = Failure(category: .cancelled, reason: "Cancelled.")
+    }
+
+    // One line per rewrite. None for a cancelled one: nothing went wrong.
+    static func log(
+        _ result: Result<String, Failure>,
+        characterCount: Int,
+        startedAt: ContinuousClock.Instant,
+        settings: String,
+        to logger: Logger
+    ) {
+        let milliseconds = Int((ContinuousClock.now - startedAt) / .milliseconds(1))
+        switch result {
+        case let .success(text):
+            logger.info(
+                "Rewrite finished in \(milliseconds, privacy: .public) ms: \(characterCount, privacy: .public) characters in, \(text.count, privacy: .public) out (\(settings, privacy: .public))"
+            )
+        case let .failure(failure) where failure.category == .cancelled:
+            break
+        case let .failure(failure):
+            let status = failure.exitStatus.map { ", status \($0)" } ?? ""
+            logger.error(
+                "Rewrite failed after \(milliseconds, privacy: .public) ms: \(failure.category.rawValue, privacy: .public)\(status, privacy: .public), \(characterCount, privacy: .public) characters in (\(settings, privacy: .public))"
+            )
+        }
+    }
+
     // How long to wait before speaking the source text instead. A failed
     // rewrite costs the listener some polish; waiting costs them silence, for
     // every message in the queue.

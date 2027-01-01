@@ -159,19 +159,34 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             return SpeechRewrite(text: text)
         }
 
+        let start = ContinuousClock.now
         guard let binaryURL = binaryURLProvider() else {
-            Self.logger.debug("claude CLI not found on PATH; passthrough")
-            return SpeechRewrite(text: text, failure: "The claude command wasn't found.")
+            return finish(
+                .failure(.init(category: .notFound, reason: "The claude command wasn't found.")),
+                source: text,
+                startedAt: start
+            )
         }
 
-        let start = CFAbsoluteTimeGetCurrent()
-        let result = await runSubprocess(binaryURL: binaryURL, input: text)
-        let failure: String? = if case let .failure(error) = result { error.reason } else { nil }
-        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
-        Self.logger.info(
-            "claude CLI rewrite: \(text.count, privacy: .public) chars in \(elapsedMs, format: .fixed(precision: 0), privacy: .public)ms effort=\(self.effort ?? "default", privacy: .public) (\(failure != nil ? "passthrough" : "rewritten", privacy: .public))"
+        return finish(await runSubprocess(binaryURL: binaryURL, input: text), source: text, startedAt: start)
+    }
+
+    private func finish(
+        _ result: Result<String, RewriterCLI.Failure>,
+        source: String,
+        startedAt: ContinuousClock.Instant
+    ) -> SpeechRewrite {
+        RewriterCLI.log(
+            result,
+            characterCount: source.count,
+            startedAt: startedAt,
+            settings: "\(model), \(effort ?? "default") effort",
+            to: Self.logger
         )
-        return SpeechRewrite(text: (try? result.get()) ?? text, failure: failure)
+        switch result {
+        case let .success(rewrite): return SpeechRewrite(text: rewrite)
+        case let .failure(failure): return SpeechRewrite(text: source, failure: failure.reason)
+        }
     }
 
     // MARK: - Subprocess
@@ -185,7 +200,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     // session, etc.) the subprocess is terminated synchronously from
     // the cancellation handler. Without this the `claude` subprocess
     // runs to completion or its time limit regardless of user intent.
-    private func runSubprocess(binaryURL: URL, input: String) async -> Result<String, SpeechRewriteError> {
+    private func runSubprocess(binaryURL: URL, input: String) async -> Result<String, RewriterCLI.Failure> {
         let processBox = ProcessBox()
         let timeLimit = timeLimit ?? RewriterCLI.timeLimit(characterCount: input.count, effort: effort)
 
@@ -219,9 +234,13 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         instructions: String,
         effort: String?,
         timeLimit: TimeInterval
-    ) async -> Result<String, SpeechRewriteError> {
-        func failed(_ reason: String) -> Result<String, SpeechRewriteError> {
-            .failure(SpeechRewriteError(reason: reason))
+    ) async -> Result<String, RewriterCLI.Failure> {
+        func failed(
+            _ category: RewriterCLI.Failure.Category,
+            _ reason: String,
+            exitStatus: Int32? = nil
+        ) -> Result<String, RewriterCLI.Failure> {
+            .failure(.init(category: category, exitStatus: exitStatus, reason: reason))
         }
 
         let process = processBox.process
@@ -252,17 +271,11 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
 
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
+        process.standardError = FileHandle.nullDevice
 
         let standardOutput = ChildOutputCollector(stdoutPipe)
-        let standardError = ChildOutputCollector(stderrPipe)
-        func detachReaders() {
-            standardOutput.stop()
-            standardError.stop()
-        }
 
         // Pre-launch cancellation check. If the outer Task was cancelled
         // while the worker was being scheduled, bail before spawning
@@ -270,16 +283,15 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         // terminate() is a no-op (nothing running yet) and claude
         // launches anyway.
         if processBox.isCancelled {
-            detachReaders()
-            return failed("Cancelled.")
+            standardOutput.stop()
+            return .failure(.cancelled)
         }
 
         do {
             try process.run()
         } catch {
-            detachReaders()
-            Self.logger.error("Failed to launch claude CLI: \(error.localizedDescription, privacy: .public)")
-            return failed("Claude couldn't be started.")
+            standardOutput.stop()
+            return failed(.launch, "Claude couldn't be started.")
         }
 
         // Post-launch re-check — the cancellation handler may have
@@ -287,8 +299,8 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         // process.run() above. Catch that race here by terminating.
         if processBox.isCancelled {
             ChildProcess.terminateThenKill(process)
-            detachReaders()
-            return failed("Cancelled.")
+            standardOutput.stop()
+            return .failure(.cancelled)
         }
 
         // Write the input to stdin and close so the CLI gets EOF.
@@ -297,10 +309,11 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             try stdinPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
             try stdinPipe.fileHandleForWriting.close()
         } catch {
-            detachReaders()
-            Self.logger.error("Failed to write to claude stdin: \(error.localizedDescription, privacy: .public)")
+            standardOutput.stop()
             ChildProcess.terminateThenKill(process)
-            return failed("Claude exited before reading the message.")
+            return processBox.isCancelled
+                ? .failure(.cancelled)
+                : failed(.input, "Claude exited before reading the message.")
         }
 
         // Enforce timeout: kill the process if it hasn't exited.
@@ -308,7 +321,6 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         let timeoutTask = Task {
             try? await Task.sleep(for: .seconds(timeLimit))
             if process.isRunning {
-                Self.logger.error("claude CLI exceeded its \(timeLimit)s limit; terminating")
                 didTimeOut.withLock { $0 = true }
                 ChildProcess.terminateThenKill(process)
             }
@@ -318,30 +330,27 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         process.waitUntilExit()
 
         let output = standardOutput.finish()
-        let errorOutput = standardError.finish()
+        if processBox.isCancelled { return .failure(.cancelled) }
 
         guard process.terminationStatus == 0 else {
-            let stderrString = String(data: errorOutput, encoding: .utf8) ?? ""
-            Self.logger.error(
-                "claude CLI exited \(process.terminationStatus, privacy: .public): \(stderrString, privacy: .public)"
-            )
-            if didTimeOut.withLock({ $0 }) { return failed("Claude took too long.") }
+            if didTimeOut.withLock({ $0 }) { return failed(.timeLimit, "Claude took too long.") }
             // `--print` explains a failure on stdout, where the rewrite would be:
             // "Not logged in · Please run /login", a usage limit, a refusal.
             let explanation = String(decoding: output, as: UTF8.self)
                 .replacingOccurrences(of: "API Error: ", with: "")
             return failed(
+                .exit,
                 RewriterCLI.shortReason(explanation).map { "Claude says “\($0)”" }
-                    ?? "Claude exited with an error (status \(process.terminationStatus))."
+                    ?? "Claude exited with an error (status \(process.terminationStatus)).",
+                exitStatus: process.terminationStatus
             )
         }
 
         guard let text = String(data: output, encoding: .utf8) else {
-            Self.logger.error("claude CLI stdout not valid UTF-8")
-            return failed("Claude returned unreadable output.")
+            return failed(.output, "Claude returned unreadable output.")
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? failed("Claude returned nothing.") : .success(trimmed)
+        return trimmed.isEmpty ? failed(.output, "Claude returned nothing.") : .success(trimmed)
     }
 
     // MARK: - Binary discovery

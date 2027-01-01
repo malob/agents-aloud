@@ -109,23 +109,6 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         var failure: String?
     }
 
-    // Same pipe-drain rationale as Claude's processor: macOS pipe
-    // buffers are ~64KB; without a concurrent drain a child can block
-    // on write and never exit. readabilityHandler fires on a private
-    // DispatchQueue so the buffer must be Sendable + thread-safe.
-    private final class StreamBuffer: Sendable {
-        private let data = Mutex(Data())
-
-        func append(_ newData: Data) {
-            guard !newData.isEmpty else { return }
-            data.withLock { $0.append(newData) }
-        }
-
-        func snapshot() -> Data {
-            data.withLock { $0 }
-        }
-    }
-
     // Same cancellation-flag rationale as ClaudeCLISpeechProcessor.
     // See that file's ProcessBox doc-comment for why both pre-launch
     // and post-launch checks are needed.
@@ -146,31 +129,21 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     private final class ProcessResources: @unchecked Sendable {
         let process: Process
         let stdoutPipe: Pipe
-        let stderrPipe: Pipe
-        let stdoutBuffer: StreamBuffer
-        let stderrBuffer: StreamBuffer
         let jsonStream: CodexExecJSONStream?
         let outputFileURL: URL
         let modelInstructionsFileURL: URL?
         private let stdoutReadLock = NSLock()
-        private let stderrReadLock = NSLock()
         private let readersFinished = Mutex(false)
 
         init(
             process: Process,
             stdoutPipe: Pipe,
-            stderrPipe: Pipe,
-            stdoutBuffer: StreamBuffer,
-            stderrBuffer: StreamBuffer,
             jsonStream: CodexExecJSONStream?,
             outputFileURL: URL,
             modelInstructionsFileURL: URL?
         ) {
             self.process = process
             self.stdoutPipe = stdoutPipe
-            self.stderrPipe = stderrPipe
-            self.stdoutBuffer = stdoutBuffer
-            self.stderrBuffer = stderrBuffer
             self.jsonStream = jsonStream
             self.outputFileURL = outputFileURL
             self.modelInstructionsFileURL = modelInstructionsFileURL
@@ -183,39 +156,25 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                 defer { stdoutReadLock.unlock() }
                 guard !readersFinished.withLock({ $0 }) else { return }
                 let data = handle.availableData
-                stdoutBuffer.append(data)
+                // At its end the pipe stays readable, and would call back nonstop.
+                if data.isEmpty { handle.readabilityHandler = nil }
                 jsonStream?.append(data)
-            }
-            stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-                guard let self else { return }
-                stderrReadLock.lock()
-                defer { stderrReadLock.unlock() }
-                guard !readersFinished.withLock({ $0 }) else { return }
-                stderrBuffer.append(handle.availableData)
             }
         }
 
         func finishReadingAfterExit() {
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
-            stderrPipe.fileHandleForReading.readabilityHandler = nil
             readersFinished.withLock { $0 = true }
             stdoutReadLock.lock()
             let residualOut = Self.drainNonblocking(stdoutPipe.fileHandleForReading)
-            stdoutBuffer.append(residualOut)
             jsonStream?.append(residualOut)
             try? stdoutPipe.fileHandleForReading.close()
             stdoutReadLock.unlock()
-            stderrReadLock.lock()
-            let residualErr = Self.drainNonblocking(stderrPipe.fileHandleForReading)
-            stderrBuffer.append(residualErr)
-            try? stderrPipe.fileHandleForReading.close()
-            stderrReadLock.unlock()
             jsonStream?.finish()
         }
 
         func detachReadersAndCleanup() {
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
-            stderrPipe.fileHandleForReading.readabilityHandler = nil
             cleanupTemporaryFiles()
         }
 
@@ -244,15 +203,6 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                 resources.process.waitUntilExit()
                 watchdog.cancel()
                 resources.finishReadingAfterExit()
-                if resources.process.terminationStatus != 0 {
-                    let stderr = String(
-                        data: resources.stderrBuffer.snapshot(),
-                        encoding: .utf8
-                    ) ?? ""
-                    CodexCLISpeechProcessor.logger.error(
-                        "codex CLI exited \(resources.process.terminationStatus, privacy: .public) after terminal event: \(stderr, privacy: .public)"
-                    )
-                }
                 resources.cleanupTemporaryFiles()
             }
         }
@@ -283,10 +233,30 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     }
 
     private struct SubprocessResult: Sendable {
-        let output: String?
+        let result: Result<String, RewriterCLI.Failure>
         let metrics: Metrics?
-        // Only read when there is no output.
-        var failure = "Codex didn't return a rewrite."
+
+        init(output: String, metrics: Metrics?) {
+            result = .success(output)
+            self.metrics = metrics
+        }
+
+        init(
+            _ category: RewriterCLI.Failure.Category,
+            _ reason: String,
+            exitStatus: Int32? = nil,
+            metrics: Metrics? = nil
+        ) {
+            result = .failure(.init(category: category, exitStatus: exitStatus, reason: reason))
+            self.metrics = metrics
+        }
+
+        static let cancelled = SubprocessResult(.cancelled, RewriterCLI.Failure.cancelled.reason)
+        static let tookTooLong = SubprocessResult(.timeLimit, "Codex took too long.")
+
+        static func exitedEarly(_ status: Int32) -> SubprocessResult {
+            SubprocessResult(.exit, "Codex exited without finishing (status \(status)).", exitStatus: status)
+        }
     }
 
     // `shell_tool` alone leaves `view_image`, which reads files too. Codex
@@ -377,33 +347,30 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             return EvaluationResult(text: text, wasRewritten: false, metrics: nil)
         }
 
-        guard let binaryURL = binaryURLProvider() else {
-            Self.logger.debug("codex CLI not found on PATH; passthrough")
-            return EvaluationResult(
-                text: text,
-                wasRewritten: false,
-                metrics: nil,
-                failure: "The codex command wasn't found."
-            )
-        }
-
+        let start = ContinuousClock.now
         let callStartUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
-        let start = CFAbsoluteTimeGetCurrent()
-        let result = await runSubprocess(
-            binaryURL: binaryURL,
-            input: text,
-            callStartUptimeNanoseconds: callStartUptimeNanoseconds
+        let run = if let binaryURL = binaryURLProvider() {
+            await runSubprocess(
+                binaryURL: binaryURL,
+                input: text,
+                callStartUptimeNanoseconds: callStartUptimeNanoseconds
+            )
+        } else {
+            SubprocessResult(.notFound, "The codex command wasn't found.")
+        }
+        RewriterCLI.log(
+            run.result,
+            characterCount: text.count,
+            startedAt: start,
+            settings: "\(model), \(effort) effort, \(verbosity) verbosity\(useFastTier ? ", fast" : "")",
+            to: Self.logger
         )
-        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
-        Self.logger.info(
-            "codex CLI rewrite: \(text.count, privacy: .public) chars in \(elapsedMs, format: .fixed(precision: 0), privacy: .public)ms model=\(self.model, privacy: .public) effort=\(self.effort, privacy: .public) verbosity=\(self.verbosity, privacy: .public) fast=\(self.useFastTier, privacy: .public) (\(result.output == nil ? "passthrough" : "rewritten", privacy: .public))"
-        )
-        return EvaluationResult(
-            text: result.output ?? text,
-            wasRewritten: result.output != nil,
-            metrics: result.metrics,
-            failure: result.output == nil ? result.failure : nil
-        )
+        switch run.result {
+        case let .success(rewrite):
+            return EvaluationResult(text: rewrite, wasRewritten: true, metrics: run.metrics)
+        case let .failure(failure):
+            return EvaluationResult(text: text, wasRewritten: false, metrics: run.metrics, failure: failure.reason)
+        }
     }
 
     // MARK: - Subprocess
@@ -427,11 +394,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                 try instructions.write(to: fileURL, atomically: true, encoding: .utf8)
                 modelInstructionsFileURL = fileURL
             } catch {
-                Self.logger.error(
-                    "Failed to write Codex model instructions: \(error.localizedDescription, privacy: .public)"
-                )
-                try? FileManager.default.removeItem(at: outputFileURL)
-                return SubprocessResult(output: nil, metrics: nil)
+                return SubprocessResult(.launch, "The rewriting instructions couldn't be saved.")
             }
         }
 
@@ -524,9 +487,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             arguments.append(instructions)
         case .modelInstructionsFile:
             guard let modelInstructionsFileURL else {
-                Self.logger.error("Codex model-instructions delivery selected without a file")
-                try? FileManager.default.removeItem(at: outputFileURL)
-                return SubprocessResult(output: nil, metrics: nil)
+                return SubprocessResult(.launch, "The rewriting instructions couldn't be saved.")
             }
             arguments.append(contentsOf: [
                 "-c",
@@ -547,40 +508,29 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
 
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
+        process.standardError = FileHandle.nullDevice
 
-        let stdoutBuffer = StreamBuffer()
-        let stderrBuffer = StreamBuffer()
-        let jsonStream: CodexExecJSONStream? = switch executionMode {
-        case .outputFileAfterExit: nil
-        case .jsonEvents, .jsonEventsAndProcessExit: CodexExecJSONStream()
-        }
+        let jsonStream = CodexExecJSONStream()
         let resources = ProcessResources(
             process: process,
             stdoutPipe: stdoutPipe,
-            stderrPipe: stderrPipe,
-            stdoutBuffer: stdoutBuffer,
-            stderrBuffer: stderrBuffer,
-            jsonStream: jsonStream,
+            jsonStream: executionMode == .outputFileAfterExit ? nil : jsonStream,
             outputFileURL: outputFileURL,
             modelInstructionsFileURL: modelInstructionsFileURL
         )
         resources.attachReaders()
-        if let jsonStream {
-            // Install before launch. A configuration error can make Codex exit
-            // before stdin is written; setting this later would leave the JSON
-            // waiter asleep until its full timeout when no terminal event exists.
-            process.terminationHandler = { _ in
-                jsonStream.signalProcessExit()
-            }
+        // Install before launch. A configuration error can make Codex exit
+        // before stdin is written; setting this later would leave the JSON
+        // waiter asleep until its full timeout when no terminal event exists.
+        process.terminationHandler = { _ in
+            jsonStream.signalProcessExit()
         }
 
         if processBox.isCancelled {
             resources.detachReadersAndCleanup()
-            return SubprocessResult(output: nil, metrics: nil)
+            return .cancelled
         }
 
         let launchUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
@@ -588,8 +538,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             try process.run()
         } catch {
             resources.detachReadersAndCleanup()
-            Self.logger.error("Failed to launch codex CLI: \(error.localizedDescription, privacy: .public)")
-            return SubprocessResult(output: nil, metrics: nil)
+            return SubprocessResult(.launch, "Codex couldn't be started.")
         }
 
         if processBox.isCancelled {
@@ -597,7 +546,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             process.waitUntilExit()
             resources.finishReadingAfterExit()
             resources.cleanupTemporaryFiles()
-            return SubprocessResult(output: nil, metrics: nil)
+            return .cancelled
         }
 
         // Pipe input via stdin → Codex appends as `<stdin>` block.
@@ -606,12 +555,13 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             try stdinPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
             try stdinPipe.fileHandleForWriting.close()
         } catch {
-            Self.logger.error("Failed to write to codex stdin: \(error.localizedDescription, privacy: .public)")
-            processBox.terminate()
+            ChildProcess.terminateThenKill(process)
             process.waitUntilExit()
             resources.finishReadingAfterExit()
             resources.cleanupTemporaryFiles()
-            return SubprocessResult(output: nil, metrics: nil)
+            return processBox.isCancelled
+                ? .cancelled
+                : SubprocessResult(.input, "Codex exited before reading the message.")
         }
 
         switch executionMode {
@@ -624,13 +574,6 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                 callStartUptimeNanoseconds: callStartUptimeNanoseconds
             )
         case .jsonEvents, .jsonEventsAndProcessExit:
-            guard let jsonStream else {
-                processBox.terminate()
-                process.waitUntilExit()
-                resources.finishReadingAfterExit()
-                resources.cleanupTemporaryFiles()
-                return SubprocessResult(output: nil, metrics: nil)
-            }
             return Self.finishJSONRun(
                 processBox: processBox,
                 resources: resources,
@@ -651,10 +594,11 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         callStartUptimeNanoseconds: UInt64
     ) -> SubprocessResult {
         let process = resources.process
+        let didTimeOut = Mutex(false)
         let timeout = DispatchWorkItem {
             if process.isRunning {
-                Self.logger.error("codex CLI exceeded its \(timeLimit)s limit; terminating")
-                processBox.terminate()
+                didTimeOut.withLock { $0 = true }
+                ChildProcess.terminateThenKill(process)
             }
         }
         DispatchQueue.global(qos: .utility).asyncAfter(
@@ -667,11 +611,10 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         resources.finishReadingAfterExit()
         defer { resources.cleanupTemporaryFiles() }
 
-        guard !processBox.isCancelled,
-              process.terminationStatus == 0,
+        if processBox.isCancelled { return .cancelled }
+        guard process.terminationStatus == 0,
               let output = readOutputFile(resources.outputFileURL) else {
-            logProcessFailure(resources)
-            return SubprocessResult(output: nil, metrics: nil)
+            return didTimeOut.withLock { $0 } ? .tookTooLong : .exitedEarly(process.terminationStatus)
         }
 
         let returnUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
@@ -718,8 +661,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     ) -> SubprocessResult {
         let waitResult = jsonStream.wait(timeout: .now() + timeLimit)
         if waitResult == .timedOut {
-            Self.logger.error("codex CLI exceeded its \(timeLimit)s limit; terminating")
-            processBox.terminate()
+            ChildProcess.terminateThenKill(resources.process)
         }
 
         var snapshot = jsonStream.snapshot()
@@ -728,11 +670,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             // of a message that has already been spoken.
             ChildProcess.terminateThenKill(resources.process)
             resources.reapInBackground()
-            return SubprocessResult(
-                output: nil,
-                metrics: nil,
-                failure: connectionFailureReason(message)
-            )
+            return SubprocessResult(.connection, connectionFailureReason(message))
         }
         if !processBox.isCancelled,
            waitResult != .timedOut,
@@ -753,20 +691,9 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             case let .completed(message, _):
                 return SubprocessResult(output: message, metrics: metrics)
             case let .failed(message):
-                if let message {
-                    Self.logger.error("codex JSON turn failed: \(message, privacy: .public)")
-                }
-                return SubprocessResult(
-                    output: nil,
-                    metrics: metrics,
-                    failure: failureReason(fromTurnError: message)
-                )
+                return SubprocessResult(.service, failureReason(fromTurnError: message), metrics: metrics)
             case let .connectionLost(message):
-                return SubprocessResult(
-                    output: nil,
-                    metrics: metrics,
-                    failure: connectionFailureReason(message)
-                )
+                return SubprocessResult(.connection, connectionFailureReason(message), metrics: metrics)
             }
         }
 
@@ -777,9 +704,6 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                snapshot.terminal != nil {
                 let watchdog = DispatchWorkItem {
                     if resources.process.isRunning {
-                        Self.logger.error(
-                            "codex CLI did not exit after terminal JSON event; terminating"
-                        )
                         ChildProcess.terminateThenKill(resources.process)
                     }
                 }
@@ -802,9 +726,10 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         defer { resources.cleanupTemporaryFiles() }
         snapshot = jsonStream.snapshot()
 
+        if processBox.isCancelled { return .cancelled }
+
         let returnUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
-        if !processBox.isCancelled,
-           waitResult != .timedOut,
+        if waitResult != .timedOut,
            resources.process.terminationStatus == 0,
            case let .completed(message, _) = snapshot.terminal {
             return SubprocessResult(
@@ -821,11 +746,9 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         }
 
         if case let .failed(message) = snapshot.terminal {
-            if let message {
-                Self.logger.error("codex JSON turn failed: \(message, privacy: .public)")
-            }
             return SubprocessResult(
-                output: nil,
+                .service,
+                failureReason(fromTurnError: message),
                 metrics: makeJSONMetrics(
                     snapshot: snapshot,
                     launchUptimeNanoseconds: launchUptimeNanoseconds,
@@ -833,13 +756,11 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                     processExitUptimeNanoseconds: exitUptimeNanoseconds,
                     returnUptimeNanoseconds: returnUptimeNanoseconds,
                     completionSource: .jsonTerminalEvent
-                ),
-                failure: failureReason(fromTurnError: message)
+                )
             )
         }
 
-        if !processBox.isCancelled,
-           waitResult != .timedOut,
+        if waitResult != .timedOut,
            resources.process.terminationStatus == 0,
            let output = readOutputFile(resources.outputFileURL) {
             return SubprocessResult(
@@ -855,14 +776,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             )
         }
 
-        logProcessFailure(resources)
-        return SubprocessResult(
-            output: nil,
-            metrics: nil,
-            failure: waitResult == .timedOut
-                ? "Codex took too long."
-                : "Codex exited without finishing (status \(resources.process.terminationStatus))."
-        )
+        return waitResult == .timedOut ? .tookTooLong : .exitedEarly(resources.process.terminationStatus)
     }
 
     private static func makeJSONMetrics(
@@ -955,15 +869,6 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
               let output = String(data: outputData, encoding: .utf8) else { return nil }
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private static func logProcessFailure(_ resources: ProcessResources) {
-        guard resources.process.terminationStatus != 0 else { return }
-        let stderr = String(data: resources.stderrBuffer.snapshot(), encoding: .utf8) ?? ""
-        let stdout = String(data: resources.stdoutBuffer.snapshot(), encoding: .utf8) ?? ""
-        Self.logger.error(
-            "codex CLI exited \(resources.process.terminationStatus, privacy: .public): stderr=\(stderr, privacy: .public) stdout=\(stdout, privacy: .public)"
-        )
     }
 
     // MARK: - Tempfile + binary discovery

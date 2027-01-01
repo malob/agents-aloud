@@ -26,10 +26,6 @@ struct SpeechRewrite: Sendable, Equatable {
     var failure: String?
 }
 
-struct SpeechRewriteError: Error {
-    let reason: String
-}
-
 extension SpeechTextProcessor {
     func rewrite(text: String) async -> SpeechRewrite {
         SpeechRewrite(text: await process(text: text))
