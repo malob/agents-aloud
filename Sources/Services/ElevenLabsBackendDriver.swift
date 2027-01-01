@@ -2,20 +2,10 @@ import Foundation
 import Observation
 import OSLog
 
-// SpeechBackendDriver over ElevenLabs' streaming TTS API. Architecture:
+// SpeechBackendDriver over ElevenLabs' streaming TTS API: the client turns
+// text into PCM over HTTP, StreamedSpeechPlayback plays it. The ~200-500ms
+// before the first byte plays is the inherent cost of a network backend.
 //
-//   start() -> client.streamSynthesize() -> AsyncThrowingStream<Data> ->
-//              StreamingAudioPlayer -> AVAudioEngine -> speakers
-//
-// The driver is the glue; the client handles HTTP, the player handles
-// audio. Each plays one utterance at a time; when that finishes (or
-// errors), the driver emits the corresponding SpeechDriverEvent so the
-// shared SpeechController can advance its queue / update playback state.
-//
-// `.didStart` fires synchronously at `start()` time rather than at
-// first-audio — gives the UI an immediate "speaking" signal on
-// button-click; the ~200-500ms gap before first byte plays is the
-// inherent cost of a network TTS backend.
 // @Observable so `availableVoices` changes (populated async via
 // `refreshVoices()` after an API key is entered) trigger SwiftUI
 // re-renders wherever they're read through the `SpeechController`
@@ -34,21 +24,11 @@ final class ElevenLabsBackendDriver: SpeechBackendDriver {
 
     // var because AppModel swaps it via replaceClient() when the API key changes.
     @ObservationIgnored private var client: ElevenLabsClientType
-    @ObservationIgnored private let player: StreamingAudioPlayer
+    @ObservationIgnored private let playback: StreamedSpeechPlayback
     @ObservationIgnored private let modelID: String
     @ObservationIgnored private let logger = Logger(subsystem: "me.malob.agentsaloud", category: "ElevenLabsDriver")
 
     private(set) var availableVoices: [SpeechVoiceOption] = []
-
-    // Active playback — the pair of (request, event handler) must move
-    // together: non-nil when a stream is playing, nil between calls. A
-    // single optional prevents the "cleared one, forgot the other" class
-    // of bug across start/stop/finish/error paths.
-    private struct Active {
-        let request: SpeechRequest
-        let eventHandler: @MainActor @Sendable (SpeechDriverEvent) -> Void
-    }
-    @ObservationIgnored private var active: Active?
 
     enum DriverError: LocalizedError, SpeechPlaybackFailure, Equatable {
         case noVoiceSelected
@@ -65,11 +45,11 @@ final class ElevenLabsBackendDriver: SpeechBackendDriver {
 
     init(
         client: ElevenLabsClientType,
-        player: StreamingAudioPlayer = StreamingAudioPlayer(),
+        playback: StreamedSpeechPlayback = StreamedSpeechPlayback(),
         modelID: String = ElevenLabsBackendDriver.defaultModelID
     ) {
         self.client = client
-        self.player = player
+        self.playback = playback
         self.modelID = modelID
     }
 
@@ -126,76 +106,23 @@ final class ElevenLabsBackendDriver: SpeechBackendDriver {
             throw DriverError.noVoiceSelected
         }
 
-        // Anything currently playing for an older request is cancelled.
-        // SpeechController already calls stop() before a fresh start(),
-        // but be defensive: we never want two utterances overlapping.
-        player.stop()
-
-        active = Active(request: request, eventHandler: eventHandler)
-
-        let stream = client.streamSynthesize(
-            voiceID: voiceID,
-            text: request.text,
-            speed: Self.naturalGenerationSpeed,
-            modelID: modelID
+        try playback.start(
+            request: request,
+            stream: client.streamSynthesize(
+                voiceID: voiceID,
+                text: request.text,
+                speed: Self.naturalGenerationSpeed,
+                modelID: modelID
+            ),
+            sampleRate: ElevenLabsClient.pcmSampleRate,
+            rate: Self.playbackRate(wordsPerMinute: request.wordsPerMinute),
+            eventHandler: eventHandler
         )
-
-        do {
-            try player.play(
-                stream: stream,
-                sampleRate: ElevenLabsClient.pcmSampleRate,
-                rate: Self.playbackRate(wordsPerMinute: request.wordsPerMinute),
-                onFinish: { [weak self] in
-                    self?.handleFinish(for: request.playbackID)
-                },
-                onError: { [weak self] error in
-                    self?.handleError(error, for: request.playbackID)
-                }
-            )
-        } catch {
-            active = nil
-            throw error
-        }
-
-        eventHandler(.didStart(request.playbackID))
     }
 
-    func pause() {
-        guard let active else { return }
-        player.pause()
-        active.eventHandler(.didPause(active.request.playbackID))
-    }
-
-    func resume() {
-        guard let active else { return }
-        player.resume()
-        active.eventHandler(.didResume(active.request.playbackID))
-    }
-
-    func stop() {
-        player.stop()
-        active = nil
-    }
-
-    // MARK: -
-
-    private func handleFinish(for playbackID: UUID) {
-        guard let active, active.request.playbackID == playbackID else { return }
-        let handler = active.eventHandler
-        self.active = nil
-        handler(.didFinish(playbackID))
-    }
-
-    private func handleError(_ error: Error, for playbackID: UUID) {
-        guard let active, active.request.playbackID == playbackID else { return }
-        let handler = active.eventHandler
-        self.active = nil
-        handler(.didFail(
-            playbackID,
-            description: error.localizedDescription,
-            affectsEveryMessage: error.preventsAllSpeech
-        ))
-    }
+    func pause() { playback.pause() }
+    func resume() { playback.resume() }
+    func stop() { playback.stop() }
 
     // Generation speed is pinned to ElevenLabs' natural pace; the WPM
     // slider is honored at PLAYBACK time by StreamingAudioPlayer's
