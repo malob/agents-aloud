@@ -513,9 +513,10 @@ actor ClaudeStorageService {
                     // display cap. Drops the oldest messages from the
                     // cached list when a long-running session keeps
                     // growing past the cap.
-                    let appendedFiltered = filterToFinalOnly
-                        ? appended.messages.filter { !$0.isIntermediate }
-                        : appended.messages
+                    let known = Set(cached.loaded.messages.map(\.id))
+                    let appendedFiltered = appended.messages.filter {
+                        !known.contains($0.id) && !(filterToFinalOnly && $0.isIntermediate)
+                    }
                     let merged = mergeInTimestampOrder(cached.loaded.messages, appendedFiltered)
                     let capped = Array(merged.suffix(messageCap))
                     let loaded = LoadedTranscript(

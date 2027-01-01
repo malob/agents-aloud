@@ -16,6 +16,7 @@ enum ClaudeTranscriptParser {
             var droppedLineCount = 0
             var questionMessageIDs: Set<String> = []
             var messageIDsByUUID: [TranscriptMessage.ID: String] = [:]
+            var midTurnPromptIDs: Set<TranscriptMessage.ID> = []
 
             for lineSlice in jsonLines(in: rawTranscript) {
                 guard let data = String(lineSlice).data(using: .utf8),
@@ -37,8 +38,10 @@ enum ClaudeTranscriptParser {
                 // is never displayed; the same rule also covers the
                 // "...for tool use" marker variant, where the
                 // in-between assistant message keeps the turn intact.)
+                // A prompt sent mid-turn was already delivered to a turn
+                // under way, so it stays too.
                 if Self.isInterruptionMarker(entry) {
-                    if messages.last?.role == .user {
+                    if let last = messages.last, last.role == .user, !midTurnPromptIDs.contains(last.id) {
                         messages.removeLast()
                     }
                     continue
@@ -46,6 +49,11 @@ enum ClaudeTranscriptParser {
 
                 guard let message = makeTranscriptMessage(from: entry, using: dateParsers) else {
                     droppedLineCount += 1
+                    continue
+                }
+
+                if entry.attachment?.userPrompt != nil,
+                   !midTurnPromptIDs.insert(message.id).inserted {
                     continue
                 }
 
@@ -280,6 +288,18 @@ enum ClaudeTranscriptParser {
             return nil
         }
 
+        if let prompt = entry.attachment?.userPrompt {
+            guard let text = prompt.plainUserText?.trimmedNonEmpty else { return nil }
+            return TranscriptMessage(
+                // The same prompt is sometimes recorded again further on.
+                id: entry.attachment?.sourceID ?? uuid,
+                role: .user,
+                text: text,
+                timestamp: timestamp,
+                sessionID: entry.sessionID ?? ""
+            )
+        }
+
         guard let envelope = entry.message else {
             return nil
         }
@@ -426,6 +446,7 @@ private struct TranscriptLine: Decodable {
     let customTitle: String?
     let isMeta: Bool?
     let thinkingDisplay: String?
+    let attachment: TranscriptAttachment?
     let message: TranscriptEnvelope?
 
     // A sentence or two for the user about work in progress, which Claude Code
@@ -447,7 +468,40 @@ private struct TranscriptLine: Decodable {
         case customTitle
         case isMeta
         case thinkingDisplay
+        case attachment
         case message
+    }
+}
+
+// Something delivered to Claude in the middle of a turn. Of the many kinds,
+// only prompts the user typed while Claude was working matter here; they are
+// stored this way instead of as user records.
+private struct TranscriptAttachment: Decodable {
+    // Set only when Claude Code labels the prompt as the user's own. Task
+    // notifications and messages from other agents arrive the same way, under
+    // other labels or none.
+    let userPrompt: TranscriptContent?
+    let sourceID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case origin
+        case prompt
+        case sourceID = "source_uuid"
+    }
+
+    private struct Origin: Decodable {
+        let kind: String?
+    }
+
+    // Never throws: attachments come in dozens of shapes, and failing on one
+    // would drop the whole record.
+    init(from decoder: Decoder) {
+        let container = try? decoder.container(keyedBy: CodingKeys.self)
+        let isUserPrompt = (try? container?.decode(String.self, forKey: .type)) == "queued_command"
+            && (try? container?.decode(Origin.self, forKey: .origin))?.kind == "human"
+        userPrompt = isUserPrompt ? try? container?.decode(TranscriptContent.self, forKey: .prompt) : nil
+        sourceID = isUserPrompt ? try? container?.decode(String.self, forKey: .sourceID) : nil
     }
 }
 

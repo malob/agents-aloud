@@ -477,4 +477,47 @@ struct ClaudeTranscriptParserTests {
         #expect(messages.map(\.isIntermediate) == [true, true, true, false])
         #expect(messages.first?.text == "Found the cause, fixing it now.")
     }
+
+    private func queuedPrompt(
+        _ uuid: String,
+        source: String,
+        origin: String?,
+        mode: String = "prompt",
+        prompt: String,
+        second: Int
+    ) -> String {
+        let label = origin.map { #""origin":{"kind":"\#($0)"},"# } ?? ""
+        return #"{"type":"attachment","uuid":"\#(uuid)","timestamp":"2026-12-31T17:00:\#(String(format: "%02d", second))Z","sessionId":"s","attachment":{"type":"queued_command","commandMode":"\#(mode)",\#(label)"source_uuid":"\#(source)","prompt":\#(prompt)}}"#
+    }
+
+    @Test
+    func promptsTypedMidTurnAppearOnceAndAutomaticOnesDoNot() {
+        let messages = ClaudeTranscriptParser.parseTranscript([
+            assistantRecord("working", messageID: "m1", content: textBlock("On it."), second: 1),
+            queuedPrompt("q1", source: "typed", origin: "human", prompt: #""Use blue.""#, second: 2),
+            queuedPrompt("q2", source: "blocks", origin: "human", prompt: #"[{"type":"text","text":"Like this."},{"type":"image"}]"#, second: 3),
+            queuedPrompt("q3", source: "image", origin: "human", prompt: #"[{"type":"image"}]"#, second: 4),
+            queuedPrompt("q4", source: "peer", origin: "peer", prompt: #""From another agent.""#, second: 5),
+            queuedPrompt("q5", source: "task", origin: "task-notification", mode: "task-notification", prompt: #""Done.""#, second: 6),
+            queuedPrompt("q6", source: "unlabelled", origin: nil, prompt: #""Who sent this?""#, second: 7),
+            #"{"type":"attachment","uuid":"other","timestamp":"2026-12-31T17:00:08Z","attachment":{"type":"model","origin":"odd","prompt":5}}"#,
+            queuedPrompt("q7", source: "typed", origin: "human", prompt: #""Use blue.""#, second: 9),
+        ].joined(separator: "\n"))
+
+        #expect(messages.map(\.id) == ["working", "typed", "blocks"])
+        #expect(messages.map(\.text) == ["On it.", "Use blue.", "Like this."])
+        #expect(messages.map(\.role) == [.assistant, .user, .user])
+    }
+
+    @Test
+    func interruptingAfterAMidTurnPromptKeepsIt() {
+        let marker = #"{"type":"user","uuid":"stop","timestamp":"2026-12-31T17:00:09Z","sessionId":"s","message":{"role":"user","content":"[Request interrupted by user]"}}"#
+        let messages = ClaudeTranscriptParser.parseTranscript([
+            assistantRecord("working", messageID: "m1", content: textBlock("On it."), second: 1),
+            queuedPrompt("q1", source: "typed", origin: "human", prompt: #""Use blue.""#, second: 2),
+            marker,
+        ].joined(separator: "\n"))
+
+        #expect(messages.map(\.id) == ["working", "typed"])
+    }
 }

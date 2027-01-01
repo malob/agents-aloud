@@ -524,6 +524,13 @@ Sources/
     `item_completed` event with a `delivery`, and is read from there.
   - Every rule is decided from records already on disk, so none delays speech.
 
+- **Prompts typed while Claude is working are `queued_command` attachments**,
+  not user records. Show only those with `origin.kind == "human"`: task
+  notifications and messages from other agents use the same record type, with
+  another label or none. They are never saved a second time as user records,
+  but the same one can be recorded again later, so their ID is `source_uuid`.
+  (398 conversations, 2026-12-31.)
+
 - **Transcripts hold a rolling window of 10 or 50 messages depending
   on the intermediate-message filter, never the full JSONL.** Claude cold
   loads tail-read in widening chunks (256 KB initial, doubles on
