@@ -173,7 +173,7 @@ struct CodexCLISpeechProcessorTests {
         #expect(try String(contentsOf: fakeCLI.stdinURL, encoding: .utf8) == input)
         #expect(
             try String(contentsOf: fakeCLI.instructionsCaptureURL, encoding: .utf8)
-                == SpeechRewriterInstructions.defaultText
+                == SpeechRewriterInstructions.prompt()
         )
 
         let arguments = try String(contentsOf: fakeCLI.argumentsURL, encoding: .utf8)
@@ -389,7 +389,6 @@ struct CodexCLISpeechProcessorTests {
         #expect(await missing.rewrite(text: "text").failure != nil)
         // Left alone on purpose, so nothing to report.
         #expect(await missing.rewrite(text: "  ").failure == nil)
-        #expect(await missing.rewrite(text: String(repeating: "x", count: 9_000)).failure == nil)
 
         let exitsWithError = CodexCLISpeechProcessor(binaryLocator: { URL(fileURLWithPath: "/usr/bin/false") })
         let rewrite = await exitsWithError.rewrite(text: "text")

@@ -3,8 +3,8 @@ import Foundation
 // Which backend (if any) rewrites assistant message text for speech
 // before handing it to the TTS engine.
 //
-// `off` = raw message text goes straight to TTS (markdown, code, and
-//          URLs read literally — sounds rough but zero added latency)
+// `off` = only SpokenText, which drops symbols and addresses but can't
+//          rephrase. Instant.
 // `claudeCLI` = shell out to `claude --print`. Needs the `claude` CLI
 //               installed and signed in.
 // `codexCLI`  = shell out to `codex exec`; comparable quality. Needs the
@@ -49,7 +49,7 @@ enum SpeechTextOptimization: String, CaseIterable, Identifiable {
     var detailText: String {
         switch self {
         case .off:
-            return "Message text is sent to the speech engine unchanged. Markdown, code blocks, and URLs will be read literally."
+            return "Starts right away. Symbols and web addresses are left out and code blocks are skipped, but the wording stays as written, so tables and technical messages can be hard to follow."
         case .claudeCLI:
             return "Turns code, tables, and links into prose that sounds natural. Needs the claude command, signed in. Anthropic receives messages from all your sessions, including what Codex wrote. Waiting messages are sent ahead of time, even during Hold."
         case .codexCLI:

@@ -2,24 +2,20 @@ import Foundation
 
 // Which Claude model the CLI-backed speech rewriter calls.
 //
-// Defaults to Sonnet because (measured): on a representative 1.3KB
-// structure-heavy input, Sonnet averages ~9.6s with 0.2s run-to-run
-// variance, versus Haiku 4.5's ~18s with 12s variance. Haiku's
-// infrastructure provisioning is currently much noisier than
-// Sonnet's, so "smaller model is faster" doesn't actually hold in
-// practice. Opus is slower + more expensive but tighter output for
-// longer / more structured messages.
+// Compared on 2027-01-01 with the OpenAI models over 15 messages, with two
+// judges who didn't know which model wrote what. Times are for a message of 300
+// to 900 characters, costs per 100 messages at API prices. The table with the
+// rest is in docs/rewriter-optimization.md.
 //
-// Cost per ~1KB rewrite, ballpark:
-//   Haiku:  ~$0.002
-//   Sonnet: ~$0.01
-//   Opus:   ~$0.05
-// All trivial at conversational volume and absorbed by the user's
-// OAuth'd Claude Code subscription.
+//   Haiku 5.5    1.5 s   $0.03   faithful 9.3, good to listen to 8.1
+//   Sonnet 5.6   1.9 s   $0.44   faithful 9.6, good to listen to 8.7
+//   Opus 5.6     2.8 s   $0.84   not judged
 enum ClaudeCLIModel: String, CaseIterable, Identifiable {
     case haiku
     case sonnet
     case opus
+
+    static let defaultValue: Self = .sonnet
 
     var id: String { rawValue }
 
@@ -34,13 +30,16 @@ enum ClaudeCLIModel: String, CaseIterable, Identifiable {
     var detailText: String {
         switch self {
         case .haiku:
-            return "Fastest and cheapest, but noisier latency — single messages can vary widely depending on current provisioning."
+            return "Uses by far the least of your plan, and is the fastest for short messages. Less careful with code, and now and then it drops part of a message. When that happens, that part is spoken as written."
         case .sonnet:
-            return "Best balance of speed, quality, and consistency. Recommended default."
+            return "Recommended. The most faithful and natural of all the models we compared, and about twice as fast as the OpenAI ones."
         case .opus:
-            return "Highest quality for long or unusually structured messages. Slower and more expensive than Sonnet."
+            return "Slower than Sonnet and uses about twice as much of your plan, for no difference we could find."
         }
     }
+
+    // Low and medium came out the same for all three, with thinking off.
+    var recommendedEffort: ClaudeCLIEffort { .low }
 
     // Argument value passed to `claude --model`.
     var cliArgument: String { rawValue }

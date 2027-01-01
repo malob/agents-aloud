@@ -51,6 +51,7 @@ final class AppModel {
     private static let preferredElevenLabsVoiceIDKey = "preferredElevenLabsVoiceID"
     private static let speechTextOptimizationEnabledKey = "speechTextOptimizationEnabled"
     private static let speechTextOptimizationModeKey = "speechTextOptimizationMode"
+    private static let customRewriterInstructionsKey = "customRewriterInstructions"
     private static let claudeCLIModelKey = "claudeCLIModel"
     private static let claudeCLIEffortKey = "claudeCLIEffort"
     private static let codexCLIModelKey = "codexCLIModel"
@@ -397,16 +398,15 @@ final class AppModel {
         didSet {
             guard oldValue != claudeCLIModel else { return }
             userDefaults.set(claudeCLIModel.rawValue, forKey: Self.claudeCLIModelKey)
+            claudeCLIEffort = claudeCLIModel.recommendedEffort
             if speechTextOptimizationMode == .claudeCLI {
                 applySpeechTextProcessor()
             }
         }
     }
 
-    // --effort level passed to the Claude CLI. Lower = faster; the
-    // sweep eval at fixed model=Sonnet showed quality is
-    // indistinguishable across low/medium/high for our task. Same
-    // re-build-on-change semantics as claudeCLIModel.
+    // --effort level passed to the Claude CLI. Choosing a model sets the one
+    // that suits it. Same re-build-on-change semantics as claudeCLIModel.
     var claudeCLIEffort: ClaudeCLIEffort {
         didSet {
             guard oldValue != claudeCLIEffort else { return }
@@ -425,6 +425,7 @@ final class AppModel {
         didSet {
             guard oldValue != codexCLIModel else { return }
             userDefaults.set(codexCLIModel.rawValue, forKey: Self.codexCLIModelKey)
+            codexCLIEffort = codexCLIModel.recommendedEffort
             if speechTextOptimizationMode == .codexCLI {
                 applySpeechTextProcessor()
             }
@@ -458,6 +459,24 @@ final class AppModel {
             if speechTextOptimizationMode == .codexCLI {
                 applySpeechTextProcessor()
             }
+        }
+    }
+
+    // What the rewriter is told to do, if the user has changed it. nil follows
+    // the built-in text, later improvements included.
+    private(set) var customRewriterInstructions: String? {
+        didSet {
+            guard oldValue != customRewriterInstructions else { return }
+            userDefaults.set(customRewriterInstructions, forKey: Self.customRewriterInstructionsKey)
+            applySpeechTextProcessor()
+        }
+    }
+
+    var rewriterInstructions: String {
+        get { customRewriterInstructions ?? SpeechRewriterInstructions.defaultText }
+        set {
+            let text = newValue.trimmedNonEmpty
+            customRewriterInstructions = text == SpeechRewriterInstructions.defaultText.trimmed ? nil : text
         }
     }
 
@@ -656,38 +675,24 @@ final class AppModel {
             speechTextOptimizationMode = .off
         }
 
-        // Claude CLI model preference: default Sonnet. Ignores unknown
-        // rawValues (e.g. after a version where we renamed cases).
-        if let modelRaw = userDefaults.string(forKey: Self.claudeCLIModelKey),
-           let model = ClaudeCLIModel(rawValue: modelRaw) {
-            claudeCLIModel = model
-        } else {
-            claudeCLIModel = .sonnet
-        }
-
-        // Claude CLI effort preference: default medium. Same fall-
-        // through behavior as the model pref above.
-        if let effortRaw = userDefaults.string(forKey: Self.claudeCLIEffortKey),
-           let effort = ClaudeCLIEffort(rawValue: effortRaw) {
-            claudeCLIEffort = effort
-        } else {
-            claudeCLIEffort = .medium
-        }
+        // Unknown values, such as a model since removed, give the default.
+        let claudeModel = userDefaults.string(forKey: Self.claudeCLIModelKey)
+            .flatMap(ClaudeCLIModel.init(rawValue:)) ?? .defaultValue
+        claudeCLIModel = claudeModel
+        claudeCLIEffort = userDefaults.string(forKey: Self.claudeCLIEffortKey)
+            .flatMap(ClaudeCLIEffort.init(rawValue:)) ?? claudeModel.recommendedEffort
 
         // Codex CLI prefs. A retired model fails every rewrite, so a saved
         // preference for one is replaced for good.
         let codexModelRaw = userDefaults.string(forKey: Self.codexCLIModelKey)
-        codexCLIModel = codexModelRaw.flatMap(CodexCLIModel.init(rawValue:)) ?? .defaultValue
+        let codexModel = codexModelRaw.flatMap(CodexCLIModel.init(rawValue:)) ?? .defaultValue
+        codexCLIModel = codexModel
         if let codexModelRaw, CodexCLIModel.retiredRawValues.contains(codexModelRaw) {
             userDefaults.set(CodexCLIModel.defaultValue.rawValue, forKey: Self.codexCLIModelKey)
         }
 
-        if let effortRaw = userDefaults.string(forKey: Self.codexCLIEffortKey),
-           let effort = CodexCLIEffort(rawValue: effortRaw) {
-            codexCLIEffort = effort
-        } else {
-            codexCLIEffort = .defaultValue
-        }
+        codexCLIEffort = userDefaults.string(forKey: Self.codexCLIEffortKey)
+            .flatMap(CodexCLIEffort.init(rawValue:)) ?? codexModel.recommendedEffort
 
         if let verbosityRaw = userDefaults.string(forKey: Self.codexCLIVerbosityKey),
            let verbosity = CodexCLIVerbosity(rawValue: verbosityRaw) {
@@ -697,6 +702,7 @@ final class AppModel {
         }
 
         codexCLIFastModeEnabled = userDefaults.bool(forKey: Self.codexCLIFastModeEnabledKey)
+        customRewriterInstructions = userDefaults.string(forKey: Self.customRewriterInstructionsKey)
 
         speechController.backend = preferredSpeechBackend
 
@@ -754,22 +760,26 @@ final class AppModel {
     // etc.), it falls back to passthrough internally without user
     // intervention.
     private func applySpeechTextProcessor() {
-        switch speechTextOptimizationMode {
+        let instructions = SpeechRewriterInstructions.prompt(custom: customRewriterInstructions)
+        let rewriter: (any SpeechTextProcessor)? = switch speechTextOptimizationMode {
         case .off:
-            speechTextProcessor = PassthroughSpeechProcessor()
+            nil
         case .claudeCLI:
-            speechTextProcessor = ClaudeCLISpeechProcessor(
+            ClaudeCLISpeechProcessor(
+                instructions: instructions,
                 model: claudeCLIModel.cliArgument,
                 effort: claudeCLIEffort.cliArgument
             )
         case .codexCLI:
-            speechTextProcessor = CodexCLISpeechProcessor(
+            CodexCLISpeechProcessor(
+                instructions: instructions,
                 model: codexCLIModel.cliArgument,
                 effort: codexCLIEffort.cliArgument,
                 verbosity: codexCLIVerbosity.cliArgument,
                 useFastTier: codexCLIFastModeEnabled
             )
         }
+        speechTextProcessor = MessageRewriter(rewriter: rewriter)
         // Forward the selection into SpeechController so its rewriter
         // pipeline uses the right backend for subsequent inserts.
         speechController.setSpeechTextProcessor(speechTextProcessor)

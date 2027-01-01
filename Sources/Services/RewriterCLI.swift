@@ -46,6 +46,17 @@ enum RewriterCLI {
         }
     }
 
+    // A pipe holds about 64 KB, so a longer message waits here until the CLI has
+    // read some of it. One that never does is stopped, which ends the wait.
+    static func send(_ text: String, to pipe: Pipe, of process: Process, timeLimit: TimeInterval) throws {
+        let stop = DispatchWorkItem { ChildProcess.terminateThenKill(process) }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeLimit, execute: stop)
+        defer { stop.cancel() }
+        ChildProcess.throwInsteadOfSigPipe(pipe.fileHandleForWriting)
+        try pipe.fileHandleForWriting.write(contentsOf: Data(text.utf8))
+        try pipe.fileHandleForWriting.close()
+    }
+
     // One line per rewrite. None for a cancelled one: nothing went wrong.
     static func log(
         _ result: Result<String, Failure>,
@@ -82,10 +93,10 @@ enum RewriterCLI {
     static func timeLimit(characterCount: Int, effort: String?) -> TimeInterval {
         switch effort {
         case "low", "medium":
-            return min(60, 10 + 6 * Double(characterCount) / 1000)
+            return 10 + 6 * Double(characterCount) / 1000
         default:
             // Slower on purpose, and not measured: someone chose it in Settings.
-            return 60
+            return max(60, 10 + 6 * Double(characterCount) / 1000)
         }
     }
 

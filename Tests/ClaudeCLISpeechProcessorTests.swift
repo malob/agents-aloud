@@ -27,17 +27,36 @@ struct ClaudeCLISpeechProcessorTests {
         #expect(await processor.process(text: "   \n  ") == "   \n  ")
     }
 
+    // Longer than a pipe holds, so this also covers a CLI that reads slowly.
     @Test
-    func passthroughOnOversizedInput() async throws {
-        let processor = ClaudeCLISpeechProcessor(binaryLocator: {
-            URL(fileURLWithPath: "/does/not/exist")
-        })
-        // Processor caps at 4000 chars.
-        let input = String(repeating: "x", count: 5000)
+    func noMessageIsTooLong() async throws {
+        try await withFakeCLI("sleep 0.2; printf '{\"is_error\":false,\"result\":\"%s\"}' $(wc -c)") { scriptURL in
+            let rewrite = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL })
+                .rewrite(text: String(repeating: "x", count: 200_000))
+            #expect(rewrite == SpeechRewrite(text: "200000"))
+        }
+    }
 
-        let output = await processor.process(text: input)
+    @Test
+    func aCLIThatNeverReadsALongMessageIsGivenUp() async throws {
+        try await withFakeCLI("exec /bin/sleep 30") { scriptURL in
+            let start = ContinuousClock.now
+            let rewrite = await ClaudeCLISpeechProcessor(timeLimit: 0.3, binaryLocator: { scriptURL })
+                .rewrite(text: String(repeating: "x", count: 200_000))
+            #expect(rewrite.failure != nil)
+            #expect(ContinuousClock.now - start < .seconds(3))
+        }
+    }
 
-        #expect(output == input)
+    // The real one takes another third of a second to shut down.
+    @Test
+    func theAnswerIsUsedBeforeTheCLIExits() async throws {
+        try await withFakeCLI(#"cat > /dev/null; echo '{"is_error":false,"result":" Spoken. "}'; exec /bin/sleep 20"#) { scriptURL in
+            let start = ContinuousClock.now
+            let rewrite = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL }).rewrite(text: "source")
+            #expect(rewrite == SpeechRewrite(text: "Spoken."))
+            #expect(ContinuousClock.now - start < .seconds(5))
+        }
     }
 
     @Test
@@ -139,10 +158,11 @@ struct ClaudeCLISpeechProcessorTests {
 
     @Test
     func personalConfigurationStaysOutOfRewrites() async throws {
-        try await withFakeCLI("cat > /dev/null; printf '%s\\n' \"$@\"") { scriptURL in
-            let arguments = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL })
-                .process(text: "source")
-                .components(separatedBy: "\n")
+        try await withFakeCLI("cat > /dev/null; printf '%s\\n' \"$@\" > \"$0.arguments\"; echo '{\"is_error\":false,\"result\":\"ok\"}'") { scriptURL in
+            let argumentsURL = scriptURL.appendingPathExtension("arguments")
+            defer { try? FileManager.default.removeItem(at: argumentsURL) }
+            _ = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL }).process(text: "source")
+            let arguments = try String(contentsOf: argumentsURL, encoding: .utf8).components(separatedBy: "\n")
             for flag in ["--safe-mode", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"] {
                 #expect(arguments.contains(flag))
             }
@@ -153,7 +173,7 @@ struct ClaudeCLISpeechProcessorTests {
 
     @Test
     func aFailingServiceIsRetriedOnlyOnce() async throws {
-        try await withFakeCLI("cat > /dev/null; echo \"retries=$CLAUDE_CODE_MAX_RETRIES\"") { scriptURL in
+        try await withFakeCLI("cat > /dev/null; echo '{\"is_error\":false,\"result\":\"retries='$CLAUDE_CODE_MAX_RETRIES'\"}'") { scriptURL in
             let output = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL }).process(text: "source")
             #expect(output == "retries=1")
         }
@@ -170,7 +190,7 @@ struct ClaudeCLISpeechProcessorTests {
         }
     }
 
-    // `claude --print` explains its failures on stdout, where the rewrite would be.
+    // Before it gets as far as JSON, it explains itself in plain text.
     @Test(arguments: [
         (
             printed: "Not logged in · Please run /login",
@@ -179,6 +199,10 @@ struct ClaudeCLISpeechProcessorTests {
         (
             printed: "API Error: Can’t reach the API server\n\nMore detail.",
             failure: "Claude says “Can’t reach the API server”"
+        ),
+        (
+            printed: #"{"is_error":true,"result":"Usage limit reached","usage":{}}"#,
+            failure: "Claude says “Usage limit reached”"
         ),
         (printed: "", failure: "Claude exited with an error (status 3)."),
     ])
@@ -205,10 +229,10 @@ struct ClaudeCLISpeechProcessorTests {
 
     @Test
     func grandchildHoldingThePipeDoesNotHoldUpTheRewrite() async throws {
-        try await withFakeCLI("cat > /dev/null; sleep 20 & echo rewritten") { scriptURL in
+        try await withFakeCLI("cat > /dev/null; sleep 20 & echo Broken; exit 3") { scriptURL in
             let start = ContinuousClock.now
-            let output = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL }).process(text: "source")
-            #expect(output == "rewritten")
+            let rewrite = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL }).rewrite(text: "source")
+            #expect(rewrite.failure == "Claude says “Broken”")
             #expect(ContinuousClock.now - start < .seconds(5))
         }
     }

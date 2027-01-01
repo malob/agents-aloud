@@ -2,33 +2,12 @@ import Foundation
 import OSLog
 import Synchronization
 
-// Speech text optimizer that shells out to `claude` CLI (Claude Code)
-// with Sonnet at --effort medium. Handles code blocks, markdown
-// tables, URLs, file paths, bullet and numbered lists, and headings
-// correctly.
-//
-// Sonnet was chosen over Haiku after benchmarking: on our
-// representative 1.3KB structure-heavy input Sonnet averaged ~9.6s
-// with 0.2s run-to-run variance versus Haiku's ~18s with 12s variance
-// (Haiku 4.5 has much noisier inference provisioning than Sonnet).
-//
-// --effort medium was chosen via a follow-up eval sweep across all
-// five levels at fixed model=Sonnet. Low and medium were both ~6.5-
-// 6.8s with output quality indistinguishable from higher levels;
-// max landed at ~31.8s and matched the no-flag default (so the CLI
-// ships at max effectively). We picked medium over low for the
-// extra headroom on longer / more structured messages our eval
-// didn't probe. The user can override the level in Settings — see
-// `ClaudeCLIEffort` for the rationale + per-level commentary, and
-// `eval-output/cli-eval-effort-*.md` for the raw numbers.
-//
-// Cost per rewrite is ~$0.01 worst case, absorbed by the user's
-// OAuth'd Claude Code subscription.
+// Speech text optimizer that shells out to the `claude` CLI. Which model and
+// effort to use, and the measurements behind that, are in ClaudeCLIModel.
 //
 // The invocation recipe is copied from the user's TTS plugin
 // (~/.config/nix-config/configs/claude/plugins/tts/skills/say/scripts/speak.sh),
-// which took the naive `claude --print` from 44s down to the numbers
-// above by avoiding per-project CLAUDE.md, MCP, hook, and plugin
+// which took the naive `claude --print` from 44s down to a few by avoiding per-project CLAUDE.md, MCP, hook, and plugin
 // discovery:
 //
 //   cd "${TMPDIR:-/tmp}" && \
@@ -40,6 +19,7 @@ import Synchronization
 //       --tools "" \
 //       --disable-slash-commands \
 //       --strict-mcp-config \
+//       --output-format json \
 //       --system-prompt '<instructions>'
 //
 // Why each piece:
@@ -61,6 +41,9 @@ import Synchronization
 // - `--tools ""`: no built-in tools (saves init time)
 // - `--disable-slash-commands`: no skills scan
 // - `--strict-mcp-config` (without any `--mcp-config`): no MCP servers
+// - `--output-format json`: says outright whether it worked, and marks where
+//   the answer ends. The CLI takes another third of a second to exit, which
+//   nobody has to wait for.
 //
 // What we deliberately DON'T pass, and why:
 // - `--session-id <UUID>` with a fixed UUID: tested, fails. Claude
@@ -76,34 +59,22 @@ import Synchronization
 final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     private static let logger = Logger(subsystem: "me.malob.agentsaloud", category: "ClaudeCLISpeechProcessor")
 
-    // Keep rewrites bounded. Very long messages risk the CLI hanging
-    // on a model response that exceeds reasonable latency; passthrough
-    // is a better UX than making the user wait past the timeout on an
-    // outlier. Cap was 4000 when the CLI was effectively running at
-    // --effort max; at medium, 8000 chars fit well within a minute
-    // (see RewriterCLI.timeLimit).
-    private static let maxInputChars = 8000
-
     // System prompt is shared with CodexCLISpeechProcessor and lives
     // in `SpeechRewriterInstructions` (Sources/Models/) — see that
     // file for the load-bearing rules and their rationale. We
     // deliver it to the Claude CLI via `--system-prompt`.
     private let instructions: String
     private let model: String
-    // Effort level passed to `claude --effort <level>`. nil omits
-    // the flag (which the CLI treats as `max` per our eval — slow).
-    // Default is `medium` per the eval sweep: ~5x faster than the
-    // no-flag CLI default with no measurable quality loss for our
-    // markdown→speech task.
+    // nil omits the flag, which the CLI treats as `max`: very slow.
     private let effort: String?
     private let timeLimit: TimeInterval?
     private let searchPath: CommandSearchPath
     private let binaryLocator: (@Sendable () -> URL?)?
 
     init(
-        instructions: String = SpeechRewriterInstructions.defaultText,
-        model: String = "sonnet",
-        effort: String? = "medium",
+        instructions: String = SpeechRewriterInstructions.prompt(),
+        model: String = ClaudeCLIModel.defaultValue.cliArgument,
+        effort: String? = ClaudeCLIModel.defaultValue.recommendedEffort.cliArgument,
         // nil = as long as the message's length calls for. Tests pass a short one.
         timeLimit: TimeInterval? = nil,
         searchPath: CommandSearchPath = .shared,
@@ -131,10 +102,6 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     func rewrite(text: String) async -> SpeechRewrite {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return SpeechRewrite(text: text) }
-        guard text.count <= Self.maxInputChars else {
-            Self.logger.debug("Skipping CLI rewrite: input too long (\(text.count, privacy: .public) chars)")
-            return SpeechRewrite(text: text)
-        }
 
         let start = ContinuousClock.now
         guard let binaryURL = await locateBinary() else {
@@ -233,6 +200,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             "--tools", "",
             "--disable-slash-commands",
             "--strict-mcp-config",
+            "--output-format", "json",
             "--system-prompt", instructions,
         ]
         if let effort {
@@ -247,6 +215,9 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         // By default it retries for minutes when the service is down or there is
         // no network. One retry gets past a blip and still fails in a second.
         env["CLAUDE_CODE_MAX_RETRIES"] = "1"
+        // Haiku sometimes thinks for five seconds before a word of this, which
+        // gained nothing in the comparison. Higher efforts are asking for it.
+        if effort == "low" || effort == "medium" { env["CLAUDE_CODE_DISABLE_THINKING"] = "1" }
         process.environment = env
 
         let stdinPipe = Pipe()
@@ -255,7 +226,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         process.standardOutput = stdoutPipe
         process.standardError = FileHandle.nullDevice
 
-        let standardOutput = ChildOutputCollector(stdoutPipe)
+        let standardOutput = ResultReader(stdoutPipe)
 
         // Pre-launch cancellation check. If the outer Task was cancelled
         // while the worker was being scheduled, bail before spawning
@@ -268,7 +239,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         }
 
         do {
-            try ChildProcess.launch(process)
+            try ChildProcess.launch(process, onExit: standardOutput.childExited)
         } catch {
             standardOutput.stop()
             return failed(.launch, "Claude couldn’t be started.")
@@ -284,10 +255,8 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         }
 
         // Write the input to stdin and close so the CLI gets EOF.
-        ChildProcess.throwInsteadOfSigPipe(stdinPipe.fileHandleForWriting)
         do {
-            try stdinPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
-            try stdinPipe.fileHandleForWriting.close()
+            try RewriterCLI.send(input, to: stdinPipe, of: process, timeLimit: timeLimit)
         } catch {
             standardOutput.stop()
             ChildProcess.terminateThenKill(process)
@@ -296,40 +265,85 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
                 : failed(.input, "Claude exited before reading the message.")
         }
 
-        // Enforce timeout: kill the process if it hasn't exited.
-        let didTimeOut = Mutex(false)
-        let timeoutTask = Task {
-            try? await Task.sleep(for: .seconds(timeLimit))
-            if process.isRunning {
-                didTimeOut.withLock { $0 = true }
+        let waited = standardOutput.waitForEnd(timeout: .now() + timeLimit)
+        standardOutput.stop()
+        if processBox.isCancelled { return .failure(.cancelled) }
+        if waited == .timedOut {
+            ChildProcess.terminateThenKill(process)
+            return failed(.timeLimit, "Claude took too long.")
+        }
+        if let answer = standardOutput.answer {
+            // It exits on its own from here. This is for when it doesn't.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) {
                 ChildProcess.terminateThenKill(process)
             }
+            if answer.isError {
+                // "Not logged in · Please run /login", a usage limit, a refusal.
+                return failed(.service, reason(answer.result) ?? "Claude couldn’t do it.")
+            }
+            return answer.result?.trimmedNonEmpty.map { .success($0) } ?? failed(.output, "Claude returned nothing.")
         }
-        defer { timeoutTask.cancel() }
 
         process.waitUntilExit()
+        return failed(
+            .exit,
+            reason(standardOutput.text) ?? "Claude exited with an error (status \(process.terminationStatus)).",
+            exitStatus: process.terminationStatus
+        )
+    }
 
-        let output = standardOutput.finish()
-        if processBox.isCancelled { return .failure(.cancelled) }
+    private static func reason(_ explanation: String?) -> String? {
+        explanation
+            .flatMap { RewriterCLI.shortReason($0.replacingOccurrences(of: "API Error: ", with: "")) }
+            .map { "Claude says “\($0)”" }
+    }
 
-        guard process.terminationStatus == 0 else {
-            if didTimeOut.withLock({ $0 }) { return failed(.timeLimit, "Claude took too long.") }
-            // `--print` explains a failure on stdout, where the rewrite would be:
-            // "Not logged in · Please run /login", a usage limit, a refusal.
-            let explanation = String(decoding: output, as: UTF8.self)
-                .replacingOccurrences(of: "API Error: ", with: "")
-            return failed(
-                .exit,
-                RewriterCLI.shortReason(explanation).map { "Claude says “\($0)”" }
-                    ?? "Claude exited with an error (status \(process.terminationStatus)).",
-                exitStatus: process.terminationStatus
-            )
+    // What `--output-format json` prints: a single object, once.
+    private struct Answer: Decodable {
+        let isError: Bool
+        let result: String?
+
+        enum CodingKeys: String, CodingKey {
+            case isError = "is_error"
+            case result
+        }
+    }
+
+    // Reads until the answer is complete or the CLI is gone.
+    private final class ResultReader: Sendable {
+        private let handle: FileHandle
+        private let received = Mutex((data: Data(), answer: Answer?.none))
+        private let ended = DispatchSemaphore(value: 0)
+
+        init(_ pipe: Pipe) {
+            handle = pipe.fileHandleForReading
+            handle.readabilityHandler = { [weak self] handle in
+                let chunk = handle.availableData
+                guard let self, !chunk.isEmpty else {
+                    handle.readabilityHandler = nil
+                    self?.ended.signal()
+                    return
+                }
+                let isComplete = received.withLock { received in
+                    received.data.append(chunk)
+                    guard let last = chunk.last, last == UInt8(ascii: "}") || last == UInt8(ascii: "\n") else { return false }
+                    received.answer = try? JSONDecoder().decode(Answer.self, from: received.data)
+                    return received.answer != nil
+                }
+                if isComplete { ended.signal() }
+            }
         }
 
-        guard let text = String(data: output, encoding: .utf8) else {
-            return failed(.output, "Claude returned unreadable output.")
+        var answer: Answer? { received.withLock { $0.answer } }
+        var text: String { String(decoding: received.withLock { $0.data }, as: UTF8.self) }
+
+        // Its last bytes can still be in flight, and a grandchild that inherited
+        // the pipe can hold it open long after.
+        func childExited() {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) { self.ended.signal() }
         }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? failed(.output, "Claude returned nothing.") : .success(trimmed)
+
+        func waitForEnd(timeout: DispatchTime) -> DispatchTimeoutResult { ended.wait(timeout: timeout) }
+        func stop() { handle.readabilityHandler = nil }
     }
 }

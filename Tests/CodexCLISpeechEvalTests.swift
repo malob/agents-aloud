@@ -153,7 +153,7 @@ struct CodexCLISpeechEvalTests {
         }
 
         let processor = CodexAppServerSpeechProcessor(
-            model: CodexCLIModel.gpt56Luna.cliArgument,
+            model: CodexCLIModel.defaultValue.cliArgument,
             effort: CodexCLIEffort.low.cliArgument,
             verbosity: CodexCLIVerbosity.low.cliArgument
         )
@@ -202,7 +202,7 @@ struct CodexCLISpeechEvalTests {
             // cold and the second warm. Across the four family schedules,
             // both cold and warm D occupy every order position once.
             let appServer = CodexAppServerSpeechProcessor(
-                model: CodexCLIModel.gpt56Luna.cliArgument,
+                model: CodexCLIModel.defaultValue.cliArgument,
                 effort: CodexCLIEffort.low.cliArgument,
                 verbosity: CodexCLIVerbosity.low.cliArgument,
                 useFastTier: false
@@ -436,7 +436,7 @@ struct CodexCLISpeechEvalTests {
             let instructionDelivery: CodexCLISpeechProcessor.InstructionDelivery =
                 backend == .execJSONReplacement ? .modelInstructionsFile : .promptArgument
             let processor = CodexCLISpeechProcessor(
-                model: CodexCLIModel.gpt56Luna.cliArgument,
+                model: CodexCLIModel.defaultValue.cliArgument,
                 effort: CodexCLIEffort.low.cliArgument,
                 verbosity: CodexCLIVerbosity.low.cliArgument,
                 useFastTier: false,
@@ -591,7 +591,7 @@ struct CodexCLISpeechEvalTests {
     ) -> String {
         var markdown = "# Codex Speech Rewriter — Transport and Instruction Comparison\n\n"
         markdown.append("Run at: \(Date().formatted())\n\n")
-        markdown.append("- **Model:** \(CodexCLIModel.gpt56Luna.cliArgument)\n")
+        markdown.append("- **Model:** \(CodexCLIModel.defaultValue.cliArgument)\n")
         markdown.append("- **Reasoning:** low\n")
         markdown.append("- **Verbosity:** low\n")
         markdown.append("- **Service tier:** Standard\n")

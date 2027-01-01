@@ -2495,6 +2495,41 @@ struct AppModelTests {
         #expect(!fixture.userDefaults.bool(forKey: "codexCLIFastModeEnabled"))
     }
 
+    @Test @MainActor
+    func changedRewriterInstructionsAreKeptUntilTheyMatchTheDefaultAgain() throws {
+        let fixture = try makeTestAppModel()
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        #expect(model.rewriterInstructions == SpeechRewriterInstructions.defaultText)
+
+        model.rewriterInstructions = "Read it like a pirate.\n"
+        #expect(model.customRewriterInstructions == "Read it like a pirate.")
+        #expect(fixture.userDefaults.string(forKey: "customRewriterInstructions") == "Read it like a pirate.")
+
+        // Saving the default must not freeze it: later versions improve it.
+        for restored in [SpeechRewriterInstructions.defaultText, " \n"] {
+            model.rewriterInstructions = restored
+            #expect(model.customRewriterInstructions == nil)
+            #expect(fixture.userDefaults.string(forKey: "customRewriterInstructions") == nil)
+            model.rewriterInstructions = "Something else."
+        }
+    }
+
+    @Test @MainActor
+    func choosingAModelSetsTheEffortThatSuitsIt() throws {
+        let fixture = try makeTestAppModel()
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        #expect(model.claudeCLIModel == .sonnet)
+        #expect(model.claudeCLIEffort == .low)
+        model.claudeCLIEffort = .max
+        model.claudeCLIModel = .opus
+        #expect(model.claudeCLIEffort == .low)
+        model.codexCLIEffort = .xhigh
+        model.codexCLIModel = .gpt61Terra
+        #expect(model.codexCLIEffort == .low)
+    }
+
     @Test
     @MainActor
     func retiredCodexModelPreferencesMigrateToTheDefaultAndPersist() throws {

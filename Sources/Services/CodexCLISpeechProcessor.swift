@@ -255,11 +255,6 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         "hooks",
     ]
 
-    // Mirror of Claude's cap. Oversize messages still risk model-side
-    // latency cliffs and token-limit edge cases; lift it only with eval
-    // evidence for longer inputs.
-    private static let maxInputChars = 8000
-
     // The shared rubric lives in `SpeechRewriterInstructions`. The
     // shipping path still delivers it as the prompt argument; an eval
     // seam also exercises Codex's documented model_instructions_file,
@@ -277,7 +272,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     private let binaryLocator: (@Sendable () -> URL?)?
 
     init(
-        instructions: String = SpeechRewriterInstructions.defaultText,
+        instructions: String = SpeechRewriterInstructions.prompt(),
         // Defaults mirror the enums, which record the eval behind each choice.
         model: String = CodexCLIModel.defaultValue.cliArgument,
         effort: String = CodexCLIEffort.defaultValue.cliArgument,
@@ -330,10 +325,6 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     func processForEvaluation(text: String) async -> EvaluationResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return EvaluationResult(text: text, wasRewritten: false, metrics: nil)
-        }
-        guard text.count <= Self.maxInputChars else {
-            Self.logger.debug("Skipping CLI rewrite: input too long (\(text.count, privacy: .public) chars)")
             return EvaluationResult(text: text, wasRewritten: false, metrics: nil)
         }
 
@@ -538,10 +529,8 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         }
 
         // Pipe input via stdin → Codex appends as `<stdin>` block.
-        ChildProcess.throwInsteadOfSigPipe(stdinPipe.fileHandleForWriting)
         do {
-            try stdinPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
-            try stdinPipe.fileHandleForWriting.close()
+            try RewriterCLI.send(input, to: stdinPipe, of: process, timeLimit: timeLimit)
         } catch {
             ChildProcess.terminateThenKill(process)
             process.waitUntilExit()

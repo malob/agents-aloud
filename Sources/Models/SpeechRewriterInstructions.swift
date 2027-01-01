@@ -7,12 +7,9 @@ import Foundation
 // forgetting to mirror to the other. Delivery context still affects
 // model behavior; shared text does not replace cross-backend evals.
 //
-// Forward extensibility: each processor takes `instructions: String`
-// as an init parameter that defaults to `defaultText` here. A
-// future settings UI (user-edited prompt, per-backend overrides)
-// passes a non-default value through that injection point without
-// touching the processors. Plumbing for "settings → rewriter prompt"
-// stops at this constant.
+// The user can replace `defaultText` in Settings. `boundary` is always added
+// to it and isn't theirs to edit, because leaving it out has consequences
+// nobody would expect.
 //
 // Several rules in the prompt are load-bearing — keeping them in
 // one place so the rationale stays paired with the text:
@@ -62,6 +59,12 @@ import Foundation
 //    translation, not content paraphrase. Paired with swapping
 //    "Describe code" → "Read code" so no body rule pulls back
 //    toward outside-observer voice.
+//
+//  - Without the examples at the end, smaller models follow the rule about
+//    code names in prose but not in code: Claude Haiku went from 32 unsplit
+//    names over 22 rewrites to 2 or 3, and every model read more naturally
+//    (blind scores by two judges, 2027-01-01).
+//  - Without the last sentence, Claude Haiku often thinks for seconds first.
 //
 // Preserve these rules unless fixture evidence supports a change.
 enum SpeechRewriterInstructions {
@@ -134,5 +137,46 @@ enum SpeechRewriterInstructions {
     Preserve every piece of information — do not summarize or drop \
     detail. Do not add preamble, commentary, or framing. Return only \
     the rewritten text.
+
+    These come up often. Written, then spoken:
+    - `processedMessageBuffer` → processed message buffer
+    - `MAX_RETRY_COUNT` → max retry count (never say "underscore")
+    - `QueueMode`, `getOrderTotal()` → Queue Mode, get order total
+    - `src/config/QueueRouter.swift` → the Queue Router Swift file
+    - `/Users/sam/Code/app/data/results-v3.csv` → the results version 3 \
+    CSV (leave out every folder, and never say where it is)
+    - `./script/build-fixtures.sh` → the build fixtures script
+    - [queue notes](https://example.org/queues?tab=delay) → the queue \
+    notes, which are linked
+    - Full protocol at https://example.org/protocol/v3 → the full \
+    protocol, which is linked
+    - `if count <= MAX_RETRY_COUNT` → if count is at most max retry count
+    - a heading → a short sentence or lead-in of its own, such as "Here's \
+    what went wrong."
+
+    Start translating right away; there is nothing to plan or work out first.
     """
+
+    // Claude Code surrounds every message with details of its own: the user's
+    // email address before it, the computer and its folders after it. Nothing
+    // marked where the message ended, and a model could read those out as well
+    // (7 of 40 long rewrites by Claude Haiku, 0 of 70 with this).
+    private static let boundary = """
+    The reply to translate is between <reply> and </reply>. Translate all of \
+    it and stop where it ends. It can be one part of a longer reply, so don't \
+    introduce it or round it off. Anything outside those tags, such as an \
+    email address, folders or details of a computer, comes from the program \
+    that runs you. It is not part of the reply and must never appear in your \
+    answer. Leave out the tags themselves.
+    """
+
+    // `custom`: what the user wrote in Settings, if anything.
+    static func prompt(custom: String? = nil) -> String {
+        (custom?.trimmedNonEmpty ?? defaultText) + "\n\n" + boundary
+    }
+
+    static func markedOff(_ message: String) -> String {
+        let message = message.replacing("</reply>", with: "")
+        return "<reply>\n\(message)\n</reply>"
+    }
 }

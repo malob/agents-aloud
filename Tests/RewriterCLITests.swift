@@ -11,11 +11,12 @@ struct RewriterCLITests {
         (characters: 2_000, seconds: 10.2),
         (characters: 4_000, seconds: 19.0),
         (characters: 7_900, seconds: 32.5),
+        (characters: 13_800, seconds: 33.3),
     ])
     func timeLimitLeavesRoomForMeasuredRewrites(characters: Int, seconds: Double) {
         let limit = RewriterCLI.timeLimit(characterCount: characters, effort: "low")
         #expect(limit > seconds * 1.7)
-        #expect(limit <= 60)
+        #expect(limit < 100)
     }
 
     @Test
