@@ -163,6 +163,34 @@ struct CodexCLISpeechProcessorTests {
         #expect(!FileManager.default.fileExists(atPath: instructionsPath))
     }
 
+    @Test
+    func noNetworkFailsAtOnceAndStopsTheCLI() async throws {
+        let fakeCLI = try makeFakeCLI(behavior: .waitingForNetwork)
+        defer { fakeCLI.cleanup() }
+
+        let start = ContinuousClock.now
+        let rewrite = await CodexCLISpeechProcessor(binaryLocator: { fakeCLI.scriptURL }).rewrite(text: "Source.")
+
+        #expect(rewrite == SpeechRewrite(text: "Source.", failure: "Codex can’t reach the network."))
+        #expect(ContinuousClock.now - start < .seconds(3))
+        // Left alone it would reconnect later and finish a rewrite nobody wants.
+        try await waitUntil(timeout: .seconds(4)) { !fakeCLI.isRunning }
+    }
+
+    @Test
+    func aStalledRewriteIsGivenUpAtTheTimeLimit() async throws {
+        let fakeCLI = try makeFakeCLI(behavior: .stalled)
+        defer { fakeCLI.cleanup() }
+
+        let start = ContinuousClock.now
+        let rewrite = await CodexCLISpeechProcessor(timeLimit: 0.3, binaryLocator: { fakeCLI.scriptURL })
+            .rewrite(text: "Source.")
+
+        #expect(rewrite == SpeechRewrite(text: "Source.", failure: "Codex took too long."))
+        #expect(ContinuousClock.now - start < .seconds(3))
+        #expect(!fakeCLI.isRunning)
+    }
+
     private struct FakeCLI {
         let temporaryDirectory: URL
         let scriptURL: URL
@@ -172,6 +200,13 @@ struct CodexCLISpeechProcessorTests {
         let instructionsPathURL: URL
         let startedURL: URL
         let exitedURL: URL
+        let processIDURL: URL
+
+        var isRunning: Bool {
+            guard let text = try? String(contentsOf: processIDURL, encoding: .utf8),
+                  let processID = pid_t(text) else { return false }
+            return kill(processID, 0) == 0
+        }
 
         func cleanup() {
             try? FileManager.default.removeItem(at: temporaryDirectory)
@@ -183,6 +218,8 @@ struct CodexCLISpeechProcessorTests {
         case jsonEarlySuccess
         case malformedJSONThenFallback
         case jsonTurnFailed
+        case waitingForNetwork
+        case stalled
     }
 
     private func makeFakeCLI(behavior: FakeBehavior = .outputFileOnly) throws -> FakeCLI {
@@ -196,6 +233,7 @@ struct CodexCLISpeechProcessorTests {
         let instructionsPathURL = temporaryDirectory.appendingPathComponent("instructions-path.txt")
         let startedURL = temporaryDirectory.appendingPathComponent("started")
         let exitedURL = temporaryDirectory.appendingPathComponent("exited")
+        let processIDURL = temporaryDirectory.appendingPathComponent("pid")
 
         try fileManager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
 
@@ -232,6 +270,17 @@ struct CodexCLISpeechProcessorTests {
             /usr/bin/printf '%s' 'Do not use fallback after failed turn.' > "$output_file"
             /usr/bin/touch '\(exitedURL.path)'
             """
+        case .waitingForNetwork:
+            """
+            /usr/bin/printf '%s\\n' '{"type":"turn.started"}'
+            /usr/bin/printf '%s\\n' '{"type":"error","message":"Reconnecting... waiting for network (Connection failed)"}'
+            exec /bin/sleep 30
+            """
+        case .stalled:
+            """
+            /usr/bin/printf '%s\\n' '{"type":"turn.started"}'
+            exec /bin/sleep 30
+            """
         }
 
         let script = """
@@ -242,6 +291,7 @@ struct CodexCLISpeechProcessorTests {
         instructions_path_file='\(instructionsPathURL.path)'
         output_file=''
         model_instructions_file=''
+        /usr/bin/printf '%s' "$$" > '\(processIDURL.path)'
 
         for argument in "$@"; do
             /usr/bin/printf '%s\n' "$argument" >> "$arguments_file"
@@ -283,7 +333,8 @@ struct CodexCLISpeechProcessorTests {
             instructionsCaptureURL: instructionsCaptureURL,
             instructionsPathURL: instructionsPathURL,
             startedURL: startedURL,
-            exitedURL: exitedURL
+            exitedURL: exitedURL,
+            processIDURL: processIDURL
         )
     }
 
@@ -293,6 +344,13 @@ struct CodexCLISpeechProcessorTests {
         #expect(CodexCLISpeechProcessor.failureReason(fromTurnError: body) == "The model is not supported.")
         #expect(CodexCLISpeechProcessor.failureReason(fromTurnError: "Usage limit reached") == "Usage limit reached")
         #expect(CodexCLISpeechProcessor.failureReason(fromTurnError: nil) == "Codex reported an error.")
+
+        let overloaded = "Reconnecting... 1/5 (unexpected status 503 Service Unavailable: busy, url: https://example.com)"
+        #expect(
+            CodexCLISpeechProcessor.connectionFailureReason(overloaded)
+                == "Codex lost its connection: unexpected status 503 Service Unavailable: busy"
+        )
+        #expect(CodexCLISpeechProcessor.connectionFailureReason(nil) == "Codex lost its connection.")
     }
 
     @Test

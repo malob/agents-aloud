@@ -48,7 +48,30 @@ production wiring. This document is the starting point if the work resumes.
 - TTS starts only after a complete rewrite. JSON transport does not mean
   progressive TTS.
 
-The 8,000-character bypass and 60-second timeout are unchanged. The production
+- A rewrite that isn't going to arrive is given up early, because the source
+  text can always be spoken instead. Measured with no connection, both CLIs
+  were still retrying after 62 seconds, for every message. Now:
+  - Claude gets one retry (`CLAUDE_CODE_MAX_RETRIES=1`) and fails in about 1 s.
+  - Codex has no such setting, so its `error` events decide: waiting for the
+    network or an error status from the service ends the rewrite at the first
+    one, a dropped stream at the second. Both fail in about 3.4 s, most of it
+    Codex's own retries before it reports anything. Matching is on the message
+    text of codex-cli 0.180.0; if that changes, the second event still ends it.
+  - Everything else is caught by `RewriterCLI.timeLimit`, 10 s plus 6 s per
+    1,000 characters. It follows length because a flat limit short enough to
+    help would fail every long message:
+
+    | Input | GPT-6 Luna, low | Claude Sonnet, medium | Limit |
+    |---:|---:|---:|---:|
+    | about 250 characters | 2.9-4.1 s | not measured | 11.5 s |
+    | 2,000 | 10.2 s | 6.9 s | 22 s |
+    | 4,000 | 19.0 s | 10.9 s | 34 s |
+    | 7,900 | 32.5 s | 15.9 s | 57 s |
+
+    The short row is four calls from the model comparison above; the others are
+    one call each, on 2026-12-31. Efforts above medium keep a full minute.
+
+The 8,000-character bypass is unchanged. The production
 `SpeechTextProcessor` contract still returns only a string; see the failure-UI
 limitation below.
 

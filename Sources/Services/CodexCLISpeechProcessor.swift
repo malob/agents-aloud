@@ -309,10 +309,6 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     // evidence for longer inputs.
     private static let maxInputChars = 8000
 
-    // Hard timeout. Same 60s as Claude — if a rewrite exceeds that,
-    // the user is better off hearing the source text than waiting.
-    private static let subprocessTimeout: Duration = .seconds(60)
-
     // The shared rubric lives in `SpeechRewriterInstructions`. The
     // shipping path still delivers it as the prompt argument; an eval
     // seam also exercises Codex's documented model_instructions_file,
@@ -325,6 +321,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     private let useFastTier: Bool       // service_tier = "fast" override
     private let instructionDelivery: InstructionDelivery
     private let executionMode: ExecutionMode
+    private let timeLimit: TimeInterval?
     // Computed on first use and cached. nil if codex isn't on PATH.
     private let binaryURLProvider: @Sendable () -> URL?
 
@@ -343,6 +340,8 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         // strict fixture proves the replacement is fidelity-equivalent.
         instructionDelivery: InstructionDelivery = .promptArgument,
         executionMode: ExecutionMode = .jsonEvents,
+        // nil = as long as the message's length calls for. Tests pass a short one.
+        timeLimit: TimeInterval? = nil,
         binaryLocator: @escaping @Sendable () -> URL? = { CodexCLISpeechProcessor.findCodexBinary() }
     ) {
         self.instructions = instructions
@@ -352,6 +351,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         self.useFastTier = useFastTier
         self.instructionDelivery = instructionDelivery
         self.executionMode = executionMode
+        self.timeLimit = timeLimit
         self.binaryURLProvider = binaryLocator
     }
 
@@ -414,6 +414,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         callStartUptimeNanoseconds: UInt64
     ) async -> SubprocessResult {
         let processBox = ProcessBox()
+        let timeLimit = timeLimit ?? RewriterCLI.timeLimit(characterCount: input.count, effort: effort)
         let outputFileURL = Self.makeOutputFileURL()
         let modelInstructionsFileURL: URL?
 
@@ -456,6 +457,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                     instructions: instructions,
                     instructionDelivery: instructionDelivery,
                     executionMode: executionMode,
+                    timeLimit: timeLimit,
                     modelInstructionsFileURL: modelInstructionsFileURL,
                     outputFileURL: outputFileURL,
                     callStartUptimeNanoseconds: callStartUptimeNanoseconds
@@ -477,6 +479,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         instructions: String,
         instructionDelivery: InstructionDelivery,
         executionMode: ExecutionMode,
+        timeLimit: TimeInterval,
         modelInstructionsFileURL: URL?,
         outputFileURL: URL,
         callStartUptimeNanoseconds: UInt64
@@ -616,6 +619,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             return Self.finishOutputFileRun(
                 processBox: processBox,
                 resources: resources,
+                timeLimit: timeLimit,
                 launchUptimeNanoseconds: launchUptimeNanoseconds,
                 callStartUptimeNanoseconds: callStartUptimeNanoseconds
             )
@@ -631,6 +635,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                 processBox: processBox,
                 resources: resources,
                 jsonStream: jsonStream,
+                timeLimit: timeLimit,
                 launchUptimeNanoseconds: launchUptimeNanoseconds,
                 callStartUptimeNanoseconds: callStartUptimeNanoseconds,
                 allowsEarlyReturn: executionMode == .jsonEvents
@@ -641,18 +646,19 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     private static func finishOutputFileRun(
         processBox: ProcessBox,
         resources: ProcessResources,
+        timeLimit: TimeInterval,
         launchUptimeNanoseconds: UInt64,
         callStartUptimeNanoseconds: UInt64
     ) -> SubprocessResult {
         let process = resources.process
         let timeout = DispatchWorkItem {
             if process.isRunning {
-                Self.logger.error("codex CLI exceeded \(Self.subprocessTimeout) timeout; terminating")
+                Self.logger.error("codex CLI exceeded its \(timeLimit)s limit; terminating")
                 processBox.terminate()
             }
         }
         DispatchQueue.global(qos: .utility).asyncAfter(
-            deadline: .now() + .seconds(60),
+            deadline: .now() + timeLimit,
             execute: timeout
         )
         process.waitUntilExit()
@@ -705,17 +711,29 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         processBox: ProcessBox,
         resources: ProcessResources,
         jsonStream: CodexExecJSONStream,
+        timeLimit: TimeInterval,
         launchUptimeNanoseconds: UInt64,
         callStartUptimeNanoseconds: UInt64,
         allowsEarlyReturn: Bool
     ) -> SubprocessResult {
-        let waitResult = jsonStream.wait(timeout: .now() + .seconds(60))
+        let waitResult = jsonStream.wait(timeout: .now() + timeLimit)
         if waitResult == .timedOut {
-            Self.logger.error("codex CLI exceeded \(Self.subprocessTimeout) timeout; terminating")
+            Self.logger.error("codex CLI exceeded its \(timeLimit)s limit; terminating")
             processBox.terminate()
         }
 
         var snapshot = jsonStream.snapshot()
+        if !processBox.isCancelled, case let .connectionLost(message) = snapshot.terminal {
+            // Left running, it would reconnect eventually and finish a rewrite
+            // of a message that has already been spoken.
+            ChildProcess.terminateThenKill(resources.process)
+            resources.reapInBackground()
+            return SubprocessResult(
+                output: nil,
+                metrics: nil,
+                failure: connectionFailureReason(message)
+            )
+        }
         if !processBox.isCancelled,
            waitResult != .timedOut,
            let terminal = snapshot.terminal,
@@ -742,6 +760,12 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                     output: nil,
                     metrics: metrics,
                     failure: failureReason(fromTurnError: message)
+                )
+            case let .connectionLost(message):
+                return SubprocessResult(
+                    output: nil,
+                    metrics: metrics,
+                    failure: connectionFailureReason(message)
                 )
             }
         }
@@ -836,7 +860,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             output: nil,
             metrics: nil,
             failure: waitResult == .timedOut
-                ? "Codex took longer than a minute."
+                ? "Codex took too long."
                 : "Codex exited without finishing (status \(resources.process.terminationStatus))."
         )
     }
@@ -851,7 +875,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     ) -> Metrics {
         let usage: CodexExecJSONStream.TokenUsage? = switch snapshot.terminal {
         case let .completed(_, usage): usage
-        case .failed, nil: nil
+        case .failed, .connectionLost, nil: nil
         }
         return Metrics(
             completionSource: completionSource,
@@ -915,6 +939,15 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         let body = try? JSONSerialization.jsonObject(with: Data(message.utf8)) as? [String: Any]
         let detail = (body?["error"] as? [String: Any])?["message"] as? String
         return String((detail ?? message).prefix(200))
+    }
+
+    // "Reconnecting... 2/5 (unexpected status 503 Service Unavailable: …, url: …)"
+    static func connectionFailureReason(_ message: String?) -> String {
+        if message?.contains("waiting for network") == true { return "Codex can’t reach the network." }
+        guard let message, let start = message.firstIndex(of: "("), let end = message.lastIndex(of: ")"),
+              start < end else { return "Codex lost its connection." }
+        let detail = message[message.index(after: start)..<end].components(separatedBy: ", url: ")[0]
+        return "Codex lost its connection: \(detail.prefix(160))"
     }
 
     private static func readOutputFile(_ url: URL) -> String? {

@@ -51,4 +51,27 @@ struct CodexExecJSONStreamTests {
         #expect(stream.snapshot().terminal == nil)
         #expect(stream.snapshot().malformedLineCount == 1)
     }
+
+    // Message texts as codex-cli 0.180.0 words them.
+    @Test(arguments: [
+        "Reconnecting... waiting for network (Connection failed: error sending request)",
+        "Reconnecting... 1/5 (unexpected status 503 Service Unavailable: overloaded, url: https://example.com/v1/responses)",
+    ])
+    func hopelessConnectionsEndTheTurnAtOnce(message: String) {
+        let stream = CodexExecJSONStream()
+        stream.append(Data("{\"type\":\"turn.started\"}\n{\"type\":\"error\",\"message\":\"\(message)\"}\n".utf8))
+        #expect(stream.snapshot().terminal == .connectionLost(message: message))
+    }
+
+    @Test
+    func aDroppedStreamGetsOneMoreTry() {
+        func notice(_ attempt: Int) -> String {
+            "Reconnecting... \(attempt)/5 (stream disconnected before completion: stream closed)"
+        }
+        let stream = CodexExecJSONStream()
+        stream.append(Data("{\"type\":\"error\",\"message\":\"\(notice(1))\"}\n".utf8))
+        #expect(stream.snapshot().terminal == nil)
+        stream.append(Data("{\"type\":\"error\",\"message\":\"\(notice(2))\"}\n".utf8))
+        #expect(stream.snapshot().terminal == .connectionLost(message: notice(2)))
+    }
 }

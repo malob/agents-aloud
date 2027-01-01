@@ -16,6 +16,8 @@ final class CodexExecJSONStream: @unchecked Sendable {
     enum Terminal: Sendable, Equatable {
         case completed(message: String, usage: TokenUsage?)
         case failed(message: String?)
+        // Codex is still trying, but not in a way worth waiting for.
+        case connectionLost(message: String?)
     }
 
     struct Snapshot: Sendable {
@@ -24,7 +26,6 @@ final class CodexExecJSONStream: @unchecked Sendable {
         let agentMessageCompletedUptimeNanoseconds: UInt64?
         let turnCompletedUptimeNanoseconds: UInt64?
         let malformedLineCount: Int
-        let lastErrorMessage: String?
     }
 
     private struct State {
@@ -35,7 +36,7 @@ final class CodexExecJSONStream: @unchecked Sendable {
         var turnCompletedUptimeNanoseconds: UInt64?
         var malformedLineCount = 0
         var streamIsValid = true
-        var lastErrorMessage: String?
+        var errorCount = 0
         var terminal: Terminal?
     }
 
@@ -86,8 +87,7 @@ final class CodexExecJSONStream: @unchecked Sendable {
                 firstEventUptimeNanoseconds: state.firstEventUptimeNanoseconds,
                 agentMessageCompletedUptimeNanoseconds: state.agentMessageCompletedUptimeNanoseconds,
                 turnCompletedUptimeNanoseconds: state.turnCompletedUptimeNanoseconds,
-                malformedLineCount: state.malformedLineCount,
-                lastErrorMessage: state.lastErrorMessage
+                malformedLineCount: state.malformedLineCount
             )
         }
     }
@@ -138,10 +138,20 @@ final class CodexExecJSONStream: @unchecked Sendable {
             state.terminal = .failed(message: message)
             return true
 
+        // Each of these is a reconnect attempt, and Codex makes them for
+        // minutes. A dropped stream is often back a moment later, so the first
+        // is let go. Without a network, or once the service has answered with an
+        // error status (by then Codex has asked about five times), waiting
+        // rarely helps.
         case "error":
             let message = Self.errorMessage(from: event)
-            state.lastErrorMessage = message
-            return false
+            state.errorCount += 1
+            let isHopeless = ["waiting for network", "unexpected status"].contains {
+                message?.contains($0) == true
+            }
+            guard state.terminal == nil, isHopeless || state.errorCount > 1 else { return false }
+            state.terminal = .connectionLost(message: message)
+            return true
 
         default:
             return false

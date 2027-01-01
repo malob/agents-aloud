@@ -32,7 +32,7 @@ import Synchronization
 // discovery:
 //
 //   cd "${TMPDIR:-/tmp}" && \
-//     TTS_SUBPROCESS=1 CLAUDECODE='' \
+//     TTS_SUBPROCESS=1 CLAUDECODE='' CLAUDE_CODE_MAX_RETRIES=1 \
 //     command claude --print \
 //       --model sonnet \
 //       --no-session-persistence \
@@ -45,6 +45,7 @@ import Synchronization
 // Why each piece:
 // - `cd TMPDIR`: project CLAUDE.md + .claude/ scanning happens from cwd
 // - `CLAUDECODE=''`: unsets "already inside Claude Code" guard
+// - `CLAUDE_CODE_MAX_RETRIES=1`: see where it is set
 // - `TTS_SUBPROCESS=1`: short-circuits user's own TTS stop-hook so it
 //   doesn't recurse if they have one installed
 // - `--no-session-persistence`: nothing is written under
@@ -111,17 +112,9 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     // on a model response that exceeds reasonable latency; passthrough
     // is a better UX than making the user wait past the timeout on an
     // outlier. Cap was 4000 when the CLI was effectively running at
-    // --effort max (~31s on our 1.3KB benchmark, so 4000 chars
-    // extrapolated to a realistic worst case in the 60s timeout
-    // window). At medium effort that benchmark is ~6.8s — we have
-    // enough headroom to lift the cap to 8000.
+    // --effort max; at medium, 8000 chars fit well within a minute
+    // (see RewriterCLI.timeLimit).
     private static let maxInputChars = 8000
-
-    // Hard timeout on the subprocess. Sonnet at --effort low averages
-    // ~6-7s on a ~1.3KB structure-heavy input. Network hiccups and
-    // auth-refresh paths can stretch that — 60s caps the worst case
-    // without stranding the user on a real hang.
-    private static let subprocessTimeout: Duration = .seconds(60)
 
     // System prompt is shared with CodexCLISpeechProcessor and lives
     // in `SpeechRewriterInstructions` (Sources/Models/) — see that
@@ -135,6 +128,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     // no-flag CLI default with no measurable quality loss for our
     // markdown→speech task.
     private let effort: String?
+    private let timeLimit: TimeInterval?
     // Computed on first use and cached. nil if claude isn't on PATH.
     private let binaryURLProvider: @Sendable () -> URL?
 
@@ -142,11 +136,14 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         instructions: String = SpeechRewriterInstructions.defaultText,
         model: String = "sonnet",
         effort: String? = "medium",
+        // nil = as long as the message's length calls for. Tests pass a short one.
+        timeLimit: TimeInterval? = nil,
         binaryLocator: @escaping @Sendable () -> URL? = { ClaudeCLISpeechProcessor.findClaudeBinary() }
     ) {
         self.instructions = instructions
         self.model = model
         self.effort = effort
+        self.timeLimit = timeLimit
         self.binaryURLProvider = binaryLocator
     }
 
@@ -187,9 +184,10 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     // that if the outer Task is cancelled (user hit Stop, switched
     // session, etc.) the subprocess is terminated synchronously from
     // the cancellation handler. Without this the `claude` subprocess
-    // runs to completion or the 60s timeout regardless of user intent.
+    // runs to completion or its time limit regardless of user intent.
     private func runSubprocess(binaryURL: URL, input: String) async -> Result<String, SpeechRewriteError> {
         let processBox = ProcessBox()
+        let timeLimit = timeLimit ?? RewriterCLI.timeLimit(characterCount: input.count, effort: effort)
 
         return await withTaskCancellationHandler {
             await Task.detached(priority: .userInitiated) {
@@ -200,7 +198,8 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
                     input: input,
                     model: model,
                     instructions: instructions,
-                    effort: effort
+                    effort: effort,
+                    timeLimit: timeLimit
                 )
             }.value
         } onCancel: {
@@ -218,7 +217,8 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         input: String,
         model: String,
         instructions: String,
-        effort: String?
+        effort: String?,
+        timeLimit: TimeInterval
     ) async -> Result<String, SpeechRewriteError> {
         func failed(_ reason: String) -> Result<String, SpeechRewriteError> {
             .failure(SpeechRewriteError(reason: reason))
@@ -245,6 +245,9 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         var env = ProcessInfo.processInfo.environment
         env["TTS_SUBPROCESS"] = "1"
         env["CLAUDECODE"] = ""  // explicit empty, not unset — CLI checks presence + value
+        // By default it retries for minutes when the service is down or there is
+        // no network. One retry gets past a blip and still fails in a second.
+        env["CLAUDE_CODE_MAX_RETRIES"] = "1"
         process.environment = env
 
         let stdinPipe = Pipe()
@@ -303,9 +306,9 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         // Enforce timeout: kill the process if it hasn't exited.
         let didTimeOut = Mutex(false)
         let timeoutTask = Task {
-            try? await Task.sleep(for: Self.subprocessTimeout)
+            try? await Task.sleep(for: .seconds(timeLimit))
             if process.isRunning {
-                Self.logger.error("claude CLI exceeded \(Self.subprocessTimeout) timeout; terminating")
+                Self.logger.error("claude CLI exceeded its \(timeLimit)s limit; terminating")
                 didTimeOut.withLock { $0 = true }
                 ChildProcess.terminateThenKill(process)
             }
@@ -322,7 +325,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             Self.logger.error(
                 "claude CLI exited \(process.terminationStatus, privacy: .public): \(stderrString, privacy: .public)"
             )
-            return failed(didTimeOut.withLock { $0 } ? "Claude took longer than a minute." : "Claude exited with an error (status \(process.terminationStatus)).")
+            return failed(didTimeOut.withLock { $0 } ? "Claude took too long." : "Claude exited with an error (status \(process.terminationStatus)).")
         }
 
         guard let text = String(data: output, encoding: .utf8) else {

@@ -38,6 +38,7 @@ Sources/
 │   ├── ElevenLabsClient          URLSession TTS client
 │   ├── ClaudeCLISpeechProcessor  optional rewriter via `claude --print`
 │   ├── CodexCLISpeechProcessor   active Codex rewriter via per-message `codex exec --json`
+│   ├── RewriterCLI               what both rewriters share, such as the time limit
 │   ├── CodexExecJSONStream       incremental JSONL parser; completed turn before process exit
 │   ├── CodexAppServerSpeechProcessor parked persistent-process prototype; not wired into AppModel
 │   ├── CodexLeanModelCatalog     prototype-only tool metadata isolation
@@ -63,7 +64,9 @@ Sources/
   Standard; Fast is an explicit Settings opt-in. Models Codex stops serving
   leave the picker and saved preferences for them migrate to the default, since
   an unservable model fails every rewrite. A failed rewrite speaks the source
-  text and shows one notice per run of failures. The shipping processor keeps the speech rubric in the prompt
+  text and shows one notice per run of failures, so rewrites fail early: see
+  `RewriterCLI.timeLimit` and the `error` events in `CodexExecJSONStream`. Don't
+  flatten the limit; long messages need most of it. The shipping processor keeps the speech rubric in the prompt
   argument and returns the completed agent message only after successful
   `turn.completed`, while a bounded background reaper owns process teardown.
   The 2026-08-25 fixture run measured roughly 0.5 seconds saved in that teardown

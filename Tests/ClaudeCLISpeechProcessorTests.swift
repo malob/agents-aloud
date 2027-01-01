@@ -151,6 +151,25 @@ struct ClaudeCLISpeechProcessorTests {
         }
     }
 
+    @Test
+    func aFailingServiceIsRetriedOnlyOnce() async throws {
+        try await withFakeCLI("cat > /dev/null; echo \"retries=$CLAUDE_CODE_MAX_RETRIES\"") { scriptURL in
+            let output = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL }).process(text: "source")
+            #expect(output == "retries=1")
+        }
+    }
+
+    @Test
+    func aStalledRewriteIsGivenUpAtTheTimeLimit() async throws {
+        try await withFakeCLI("cat > /dev/null; exec /bin/sleep 30") { scriptURL in
+            let start = ContinuousClock.now
+            let rewrite = await ClaudeCLISpeechProcessor(timeLimit: 0.3, binaryLocator: { scriptURL })
+                .rewrite(text: "source")
+            #expect(rewrite == SpeechRewrite(text: "source", failure: "Claude took too long."))
+            #expect(ContinuousClock.now - start < .seconds(3))
+        }
+    }
+
     // MARK: - Children that misbehave
 
     private func withFakeCLI(
