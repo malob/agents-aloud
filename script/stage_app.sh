@@ -38,9 +38,10 @@ stage_app() {
   local app_resources="$app_contents/Resources"
   local info_plist="$app_contents/Info.plist"
 
-  swift build -c "$config"
+  # This checkout, wherever the script is called from.
+  swift build --package-path "$root_dir" -c "$config"
   local bin_dir
-  bin_dir="$(swift build -c "$config" --show-bin-path)"
+  bin_dir="$(swift build --package-path "$root_dir" -c "$config" --show-bin-path)"
 
   rm -rf "$app_bundle"
   mkdir -p "$app_macos" "$app_resources"
