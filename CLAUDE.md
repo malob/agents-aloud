@@ -32,7 +32,9 @@ Sources/
 │   ├── TranscriptFileWatcher     DispatchSource on the selected file + retry on ENOENT
 │   ├── SpeechController          @Observable; queue + routing across drivers
 │   ├── SpeechBackendDriver       protocol + SystemVoice / ElevenLabs impls
-│   ├── StreamingAudioPlayer      AVAudioEngine wrapper for ElevenLabs PCM streams
+│   ├── SystemVoiceRenderer       text → PCM via `say -o`, read while the file grows
+│   ├── StreamedSpeechPlayback    PCM stream → playback events; shared by both backends
+│   ├── StreamingAudioPlayer      plays PCM streams (AVSampleBufferAudioRenderer)
 │   ├── ElevenLabsClient          URLSession TTS client
 │   ├── ClaudeCLISpeechProcessor  optional rewriter via `claude --print`
 │   ├── CodexCLISpeechProcessor   active Codex rewriter via per-message `codex exec --json`
@@ -665,6 +667,25 @@ Sources/
   internally because an environment line limit applies PER text
   fragment (a three-paragraph doc would show 3× the lines).
 
+- **Time to first word is the metric to protect**, with voice quality as the
+  bar it has to clear (Malo, 2026-12-31). Measure it before and after any
+  change to the speech path. `SystemVoiceRenderer` logs it for every message.
+  Most of the wait is the rewriter (2.5-4.5 s), not the voice (~0.55 s).
+
+- **`say` renders to a file; the app plays it.** `say` is the only way to use
+  the user's Siri voice, but it can't pause: the old SIGSTOP of the process
+  mid-sound was the app's most annoying bug. Load-bearing details:
+  - The WAV is read while it grows. First audio comes after ~0.55 s whatever
+    the length, the same as letting `say` play it (0.58 s), and rendering runs
+    5-8x faster than playback. Waiting for the whole file would take 12 s on a
+    long message, so don't.
+  - The file's name is deleted as soon as it is open. `say` keeps writing to the
+    open file, and nothing is left behind even after a crash.
+  - Rate goes to `say -r`, not to the player: no stretching artifacts.
+  - Only WAV on macOS 27 was checked. If a future `say` stops writing
+    progressively, long messages will start late and the log will show it.
+  See: [SystemVoiceRenderer.swift](Sources/Services/SystemVoiceRenderer.swift)
+
 - **ElevenLabs output format is `pcm_48000` — and the tier gating is
   weirder than it looks.** Verified empirically against the live API
   (2026-06, pay-as-you-go account): `pcm_44100` is rejected with
@@ -705,7 +726,8 @@ Sources/
   end-of-media time, which is media-time based and therefore
   inherently "played back, not consumed" as well as rate- and
   pause-aware. AVFoundation sometimes never fires that observer, which
-  wedges the queue, so a slow poll of the same clock backs it up. If 2.3× speech still disappoints by ear, the
+  wedges the queue, so a slow poll of the same clock backs it up. Audio
+  that arrives late moves the clock back to wait for it; it used to be clipped. If 2.3× speech still disappoints by ear, the
   escalation path is Signalsmith Stretch (MIT, C++ interop) inside
   the same player surface.
   See: [StreamingAudioPlayer.swift](Sources/Services/StreamingAudioPlayer.swift)
