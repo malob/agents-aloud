@@ -549,14 +549,7 @@ actor ClaudeStorageService {
                 windowSize = max(windowSize * 2, windowSize + Self.initialTailWindowBytes)
                 continue
             }
-            guard let raw = String(data: window.data.prefix(settled), encoding: .utf8) else {
-                // Should not happen given the line-boundary trim, but if
-                // the file contains invalid UTF-8 in the middle of the
-                // window, widen and retry.
-                if window.coversWholeFile { return (nothing, endOffset) }
-                windowSize *= 2
-                continue
-            }
+            let raw = String(decoding: window.data.prefix(settled), as: UTF8.self)
             let allMessages = ClaudeTranscriptParser.parseTranscript(raw)
             let filtered = filterToFinalOnly
                 ? allMessages.filter { !$0.isIntermediate }
@@ -583,6 +576,10 @@ actor ClaudeStorageService {
     // newline-snapped. Bounding the read at `limit` (the stat'd size) keeps
     // the parse window consistent with the size recorded alongside it even
     // when the file grows during the read.
+    //
+    // Invalid bytes are replaced while decoding, here and in the cold load: a
+    // strict decode would fail on the same byte every time, hiding every
+    // message after it.
     private func tailMessages(
         _ url: URL,
         fromOffset offset: Int,
@@ -601,10 +598,7 @@ actor ClaudeStorageService {
         }
         let complete = Data(data[...lastNewline])
         let settled = ClaudeTranscriptParser.settledByteCount(of: complete)
-        guard settled > 0,
-              let tail = String(data: complete.prefix(settled), encoding: .utf8) else {
-            return ([], offset, false)
-        }
+        let tail = String(decoding: complete.prefix(settled), as: UTF8.self)
         // Escape-to-edit appends an interruption marker whose effect
         // reaches BACKWARD: the aborted prompt it cancels is usually
         // already in the cached window, where an append-only merge

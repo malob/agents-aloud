@@ -313,7 +313,8 @@ enum CodexTranscriptParser {
         in data: Data,
         body: (String) -> Void
     ) {
-        guard let text = String(data: data, encoding: .utf8) else { return }
+        // Invalid bytes are replaced, so they can't take other lines with them.
+        let text = String(decoding: data, as: UTF8.self)
         // "\n" alone: Character.isNewline also matches separators such as
         // U+2028 that JSON allows inside strings.
         for line in text.split(separator: "\n") {

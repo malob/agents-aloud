@@ -450,6 +450,42 @@ struct ClaudeStorageServiceTests {
         }
     }
 
+    // One damaged byte costs at most its own character, whether it is there when
+    // the session is opened or arrives later.
+    @Test
+    func anInvalidByteDoesNotSilenceTheSession() async throws {
+        let projectsRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: projectsRoot) }
+        func reply(_ id: String, _ text: String, second: Int) -> Data {
+            let line = #"{"type":"assistant","uuid":"\#(id)","timestamp":"2026-12-31T20:00:0\#(second)Z","sessionId":"session-1","message":{"role":"assistant","content":[{"type":"text","text":"\#(text)"}]}}"#
+            // "?" stands for a byte that is never valid UTF-8.
+            return Data((line + "\n").utf8.map { $0 == UInt8(ascii: "?") ? 0xFF : $0 })
+        }
+        func append(_ data: Data) async throws {
+            try await Task.sleep(for: .milliseconds(20))  // ensure mtime advances
+            let handle = try FileHandle(forWritingTo: transcriptURL)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: data)
+            try handle.close()
+        }
+
+        try reply("a1", "one", second: 1).write(to: transcriptURL)
+        let running = ClaudeStorageService(projectsRoot: projectsRoot)
+        let session = try #require(try await running.loadSessions().first)
+        _ = try await running.loadTranscript(for: session, filterToFinalOnly: false)
+
+        try await append(reply("a2", "t?o", second: 2) + Data([0xFF, 0x0A]))
+        try await append(reply("a3", "three", second: 3))
+        for service in [running, ClaudeStorageService(projectsRoot: projectsRoot)] {
+            let messages = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
+            #expect(messages.map(\.text) == ["one", "t\u{FFFD}o", "three"])
+        }
+    }
+
     @Test
     func loadTranscriptFinalOnlyDropsIntermediateAssistantMessages() async throws {
         // Filter contract: with filterToFinalOnly: true, assistant

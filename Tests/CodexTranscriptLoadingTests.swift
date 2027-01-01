@@ -138,6 +138,16 @@ struct CodexTranscriptLoadingTests {
     }
 
     @Test
+    func anInvalidByteCostsOnlyItsOwnCharacter() {
+        let lines = message("one", second: 1) + message("t?o", second: 2) + message("three", second: 3)
+        let damaged = Data(lines.utf8.map { $0 == UInt8(ascii: "?") ? 0xFF : $0 })
+        #expect(
+            CodexTranscriptParser.parseTranscript(data: damaged, sessionID: "s").map(\.text)
+                == ["one", "t\u{FFFD}o", "three"]
+        )
+    }
+
+    @Test
     func identicalMessagesStayDistinct() async throws {
         let twice = message("same", second: 1) + message("same", second: 1)
         try await withRollout(twice) { url, load in
