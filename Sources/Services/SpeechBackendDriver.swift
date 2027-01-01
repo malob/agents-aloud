@@ -57,5 +57,7 @@ protocol SpeechBackendDriver: AnyObject {
     ) throws
     func pause()
     func resume()
+    // Within the current message, backward if negative.
+    func jump(by seconds: Double)
     func stop()
 }

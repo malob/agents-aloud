@@ -75,15 +75,18 @@ final class StreamingAudioPlayer {
         // Whether the synchronizer's timebase has been started for
         // this session. See the clock-start subtlety in the header.
         var clockStarted = false
-        // Running count of enqueued PCM frames — doubles as the next
+        // Running count of PCM frames received — doubles as the next
         // buffer's presentation timestamp and, once the stream ends,
         // the end-of-media time.
-        var enqueuedSamples: Int64 = 0
-        // Every enqueued PCM chunk, retained in order so the utterance
-        // can be re-enqueued into a fresh renderer if macOS flushes the
-        // current one out from under us (sleep/wake, route change). One
-        // utterance's PCM only — released when the session ends.
+        var receivedSamples: Int64 = 0
+        // Every PCM chunk received, retained in order so playback can move
+        // to any point: for jumps, and to start over in a fresh renderer if
+        // macOS flushes the current one out from under us (sleep/wake, route
+        // change). One utterance's PCM only — released when the session ends.
         var rawChunks: [Data] = []
+        // Set while a jump landed beyond the audio received so far. The clock
+        // stands still until that point arrives.
+        var awaitedSample: Int64?
         var boundaryObserver: Any?
         // Backstop for the boundary observer; see armEndBoundaryObserver.
         var endWatchdog: Task<Void, Never>?
@@ -104,6 +107,10 @@ final class StreamingAudioPlayer {
             self.formatDescription = formatDescription
             self.onFinish = onFinish
             self.onError = onError
+        }
+
+        func time(at sample: Int64) -> CMTime {
+            CMTime(value: sample, timescale: CMTimeScale(sampleRate))
         }
     }
 
@@ -290,12 +297,94 @@ final class StreamingAudioPlayer {
         logger.info("resume(): renderer status=\(self.renderer.status.rawValue, privacy: .public) clockStarted=\(session.clockStarted, privacy: .public)")
         state = .playing(session)
         if session.clockStarted {
-            synchronizer.rate = Float(session.playbackRate)
+            synchronizer.rate = session.awaitedSample == nil ? Float(session.playbackRate) : 0
         } else {
             // Paused through the entire pre-first-byte window (or the
             // whole stream arrived while paused): start now if there's
             // anything to play.
             maybeStartClock(session)
+        }
+    }
+
+    // Moves by this many seconds of listening time, backward if negative.
+    // Going past the end finishes the utterance. While paused it only moves
+    // the position, and stops just short of the end so that resuming, not
+    // jumping, is what finishes it. Does nothing before the first audio.
+    func jump(by seconds: Double) {
+        guard let session = state.session, session.clockStarted else { return }
+        let distance = Int64(seconds * session.playbackRate * session.sampleRate)
+        let target = max(0, position(in: session) + distance)
+
+        if target < session.receivedSamples {
+            session.awaitedSample = nil
+            movePlayback(of: session, to: target)
+        } else if !session.streamEnded {
+            session.awaitedSample = target
+            renderer.flush()
+            synchronizer.setRate(0, time: session.time(at: target))
+        } else {
+            jumpToEnd(of: session)
+        }
+    }
+
+    private func jumpToEnd(of session: Session) {
+        session.awaitedSample = nil
+        if isPlaying {
+            finishAndCallback()
+        } else {
+            movePlayback(of: session, to: max(0, session.receivedSamples - Int64(session.sampleRate / 10)))
+        }
+    }
+
+    // Seconds into the utterance as generated, nil before the first audio.
+    var position: Double? {
+        guard let session = state.session, session.clockStarted else { return nil }
+        return Double(position(in: session)) / session.sampleRate
+    }
+
+    private func position(in session: Session) -> Int64 {
+        if let awaitedSample = session.awaitedSample { return awaitedSample }
+        let clock = CMTimeConvertScale(
+            synchronizer.currentTime(),
+            timescale: CMTimeScale(session.sampleRate),
+            method: .default
+        )
+        // The clock runs on when audio runs dry.
+        return min(max(clock.value, 0), session.receivedSamples)
+    }
+
+    // Moves playback to `sample`, playing or paused as before.
+    //
+    // The order is load-bearing (measured, macOS 27). Enqueueing before the
+    // clock has moved makes the synchronizer ignore a move backward. Moving a
+    // running clock works, but it runs on while the audio is still on its way
+    // to the speakers, which clips the landing. Started from a stop, it waits.
+    private func movePlayback(of session: Session, to sample: Int64) {
+        let time = session.time(at: sample)
+        synchronizer.setRate(0, time: time)
+        renderer.flush()
+        enqueueRetained(session, from: sample)
+        if isPlaying {
+            synchronizer.setRate(Float(session.playbackRate), time: time)
+        }
+    }
+
+    private func enqueueRetained(_ session: Session, from sample: Int64) {
+        var chunkStart: Int64 = 0
+        for chunk in session.rawChunks {
+            let frameCount = Int64(chunk.count / MemoryLayout<Int16>.size)
+            defer { chunkStart += frameCount }
+            let skipped = max(0, sample - chunkStart)
+            guard skipped < frameCount else { continue }
+            if let buffer = Self.makeSampleBuffer(
+                from: chunk.dropFirst(Int(skipped) * MemoryLayout<Int16>.size),
+                frameCount: Int(frameCount - skipped),
+                format: session.formatDescription,
+                presentationSamples: chunkStart + skipped,
+                sampleRate: session.sampleRate
+            ) {
+                renderer.enqueue(buffer)
+            }
         }
     }
 
@@ -315,27 +404,32 @@ final class StreamingAudioPlayer {
             from: chunk,
             frameCount: frameCount,
             format: session.formatDescription,
-            presentationSamples: session.enqueuedSamples,
+            presentationSamples: session.receivedSamples,
             sampleRate: session.sampleRate
         ) else {
             logger.error("Dropping audio chunk: CMSampleBuffer creation failed")
             return
         }
 
-        if session.clockStarted {
-            let pts = CMTime(value: session.enqueuedSamples, timescale: CMTimeScale(session.sampleRate))
-            if synchronizer.currentTime() > pts {
-                logger.warning("Audio ran dry; resuming from where it stopped")
-                renderer.flush()
-                synchronizer.setRate(isPlaying ? Float(session.playbackRate) : 0, time: pts)
-            }
+        let chunkStart = session.receivedSamples
+        // Retained in lockstep with the count, so replaying the chunks
+        // reproduces the same timestamps.
+        session.receivedSamples += Int64(frameCount)
+        session.rawChunks.append(chunk)
+
+        if let awaitedSample = session.awaitedSample {
+            guard session.receivedSamples > awaitedSample else { return }
+            session.awaitedSample = nil
+            movePlayback(of: session, to: awaitedSample)
+            return
         }
 
+        if session.clockStarted, synchronizer.currentTime() > session.time(at: chunkStart) {
+            logger.warning("Audio ran dry; resuming from where it stopped")
+            movePlayback(of: session, to: chunkStart)
+            return
+        }
         renderer.enqueue(sampleBuffer)
-        session.enqueuedSamples += Int64(frameCount)
-        // Retain in lockstep with enqueuedSamples so a flush-recovery
-        // can replay exactly these chunks and reproduce identical PTSs.
-        session.rawChunks.append(chunk)
         maybeStartClock(session)
     }
 
@@ -344,7 +438,7 @@ final class StreamingAudioPlayer {
     // the pre-first-byte window).
     private func maybeStartClock(_ session: Session) {
         guard case let .playing(current) = state, current.id == session.id else { return }
-        guard !session.clockStarted, session.enqueuedSamples > 0 else { return }
+        guard !session.clockStarted, session.receivedSamples > 0 else { return }
         session.clockStarted = true
         synchronizer.setRate(Float(session.playbackRate), time: .zero)
     }
@@ -353,14 +447,18 @@ final class StreamingAudioPlayer {
         guard let session = state.session, session.id == sessionID else { return }
         session.streamEnded = true
 
-        guard session.enqueuedSamples > 0 else {
+        guard session.receivedSamples > 0 else {
             // Stream produced no audio at all — finish immediately.
             finishAndCallback()
             return
         }
 
-        let end = CMTime(value: session.enqueuedSamples, timescale: CMTimeScale(session.sampleRate))
-        if session.clockStarted, synchronizer.currentTime() >= end {
+        if session.awaitedSample != nil {
+            // The jump went past the end after all.
+            jumpToEnd(of: session)
+            guard state.session === session else { return }
+        } else if session.clockStarted,
+                  synchronizer.currentTime() >= session.time(at: session.receivedSamples) {
             finishAndCallback()
             return
         }
@@ -375,7 +473,7 @@ final class StreamingAudioPlayer {
     // synchronizer. Boundary observers run on media time, so
     // rate changes and pauses are accounted for automatically.
     private func armEndBoundaryObserver(session: Session) {
-        let end = CMTime(value: session.enqueuedSamples, timescale: CMTimeScale(session.sampleRate))
+        let end = session.time(at: session.receivedSamples)
         let id = session.id
         session.boundaryObserver = synchronizer.addBoundaryTimeObserver(
             forTimes: [NSValue(time: end)],
@@ -427,8 +525,8 @@ final class StreamingAudioPlayer {
         guard let session = state.session else { return }
 
         let wasPlaying = isPlaying
-        let resumeTime = session.clockStarted ? synchronizer.currentTime() : .zero
-        logger.warning("Recovering from automatic flush: replaying \(session.rawChunks.count, privacy: .public) chunks at \(resumeTime.seconds, privacy: .public)s (wasPlaying=\(wasPlaying, privacy: .public))")
+        let resumeSample = session.clockStarted ? position(in: session) : 0
+        logger.warning("Recovering from automatic flush: replaying \(session.rawChunks.count, privacy: .public) chunks at sample \(resumeSample, privacy: .public) (wasPlaying=\(wasPlaying, privacy: .public))")
 
         // Observers must be removed from the synchronizer that issued them,
         // and the rebuild below discards it.
@@ -438,25 +536,13 @@ final class StreamingAudioPlayer {
         }
         rebuildPipeline()
 
-        var offset: Int64 = 0
-        for chunk in session.rawChunks {
-            let frameCount = chunk.count / MemoryLayout<Int16>.size
-            guard frameCount > 0,
-                  let buffer = Self.makeSampleBuffer(
-                      from: chunk,
-                      frameCount: frameCount,
-                      format: session.formatDescription,
-                      presentationSamples: offset,
-                      sampleRate: session.sampleRate
-                  ) else { continue }
-            renderer.enqueue(buffer)
-            offset += Int64(frameCount)
-        }
+        enqueueRetained(session, from: resumeSample)
 
         // Restore the timebase first so the re-armed boundary observer's
         // past-end check sees the correct position.
         if session.clockStarted {
-            synchronizer.setRate(wasPlaying ? Float(session.playbackRate) : 0, time: resumeTime)
+            let isMoving = wasPlaying && session.awaitedSample == nil
+            synchronizer.setRate(isMoving ? Float(session.playbackRate) : 0, time: session.time(at: resumeSample))
         } else if wasPlaying {
             maybeStartClock(session)
         }

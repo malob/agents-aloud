@@ -220,6 +220,7 @@ final class SpeechController {
 
     var isSpeaking: Bool { playbackState.isSpeaking }
     var isPaused: Bool { playbackState.isPaused }
+    var canJump: Bool { playbackState.activePlayback != nil }
     var canResume: Bool { isPaused || (playbackSuspension != nil && !isSpeaking) }
     var currentMessageID: String? { playbackState.activePlayback?.messageID }
     // Session that owns the currently-active utterance (playing OR
@@ -393,6 +394,12 @@ final class SpeechController {
             clearPlaybackSuspension()
             onQueueChanged()
         }
+    }
+
+    // Back or forward within the current message. Going past its end moves on
+    // to the next one, like skipping it.
+    func jump(by seconds: Double) {
+        activeDriver?.jump(by: seconds)
     }
 
     // Full stop: kill current audio, drop the queue, cancel any

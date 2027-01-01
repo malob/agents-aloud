@@ -11,9 +11,10 @@ import OSLog
 //
 // Per Apple's HIG "Playing audio": only respond to controls the app
 // can actually honor. We register play / pause / togglePlayPause /
-// stop / nextTrack — everything we have a real mapping for. Seek
-// and previous-track aren't registered because we don't support
-// them; the system won't offer those controls as a result.
+// stop / nextTrack / skip forward and backward — everything we have a
+// real mapping for. Scrubbing and previous-track aren't registered
+// because we don't support them; the system won't offer those controls
+// as a result.
 //
 // macOS doesn't need AVAudioSession setup or Background Modes
 // entitlements (those are iOS-only per Apple's "Configuring your
@@ -61,6 +62,14 @@ final class NowPlayingCoordinator {
             self?.handleNextTrackCommand() ?? .commandFailed
         }
 
+        // "Skip" is the system's word for moving within an item.
+        center.skipBackwardCommand.addTarget { [weak self] event in
+            self?.handleJump(event, direction: -1) ?? .commandFailed
+        }
+        center.skipForwardCommand.addTarget { [weak self] event in
+            self?.handleJump(event, direction: 1) ?? .commandFailed
+        }
+
         // Explicitly disable commands we don't handle so the system
         // doesn't route stray input at us and get a no-op (which
         // confuses users — the HIG warns against silently swallowing
@@ -68,9 +77,15 @@ final class NowPlayingCoordinator {
         center.previousTrackCommand.isEnabled = false
         center.seekForwardCommand.isEnabled = false
         center.seekBackwardCommand.isEnabled = false
-        center.skipForwardCommand.isEnabled = false
-        center.skipBackwardCommand.isEnabled = false
         center.changePlaybackPositionCommand.isEnabled = false
+    }
+
+    private func handleJump(_ event: MPRemoteCommandEvent, direction: Double) -> MPRemoteCommandHandlerStatus {
+        guard let model else { return .commandFailed }
+        guard model.speechController.canJump else { return .noActionableNowPlayingItem }
+        let seconds = (event as? MPSkipIntervalCommandEvent)?.interval ?? Double(model.jumpSeconds)
+        model.speechController.jump(by: direction * seconds)
+        return .success
     }
 
     private func handlePlayCommand() -> MPRemoteCommandHandlerStatus {
@@ -158,6 +173,10 @@ final class NowPlayingCoordinator {
         let spoken = model.currentSpokenMessage
         let isSpeaking = controller.isSpeaking
         let isPaused = controller.isPaused
+
+        let jumpIntervals = [NSNumber(value: model.jumpSeconds)]
+        MPRemoteCommandCenter.shared().skipBackwardCommand.preferredIntervals = jumpIntervals
+        MPRemoteCommandCenter.shared().skipForwardCommand.preferredIntervals = jumpIntervals
 
         guard let spoken else {
             // Nothing playing. Clear so the Now Playing widget doesn't

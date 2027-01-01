@@ -90,6 +90,9 @@ final class FakeSpeechBackendDriver: SpeechBackendDriver {
     func resume() { resumeCallCount += 1 }
     func stop() { stopCallCount += 1 }
 
+    private(set) var jumps: [Double] = []
+    func jump(by seconds: Double) { jumps.append(seconds) }
+
     func emit(_ event: SpeechDriverEvent) {
         eventHandler?(event)
     }

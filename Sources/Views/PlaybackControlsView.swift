@@ -9,6 +9,12 @@ struct PlaybackControlsView: View {
 
     var body: some View {
         ControlGroup {
+            Button(action: model.jumpBack) {
+                Label("Back \(model.jumpSeconds) Seconds", systemImage: "gobackward.\(model.jumpSeconds)")
+            }
+            .disabled(!controller.canJump)
+            .help("Go back \(model.jumpSeconds) seconds (←)")
+
             if controller.canResume {
                 Button {
                     controller.resume()
@@ -25,6 +31,12 @@ struct PlaybackControlsView: View {
                 .disabled(!controller.isSpeaking)
                 .help("Pause speech")
             }
+
+            Button(action: model.jumpForward) {
+                Label("Forward \(model.jumpSeconds) Seconds", systemImage: "goforward.\(model.jumpSeconds)")
+            }
+            .disabled(!controller.canJump)
+            .help("Go forward \(model.jumpSeconds) seconds (→)")
 
             Button {
                 // model.stopPlayback() funnels through the

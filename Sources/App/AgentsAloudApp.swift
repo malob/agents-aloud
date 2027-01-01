@@ -26,6 +26,15 @@ struct AgentsAloudApp: App {
                     togglePlayPause()
                     return .handled
                 }
+                // Arrows follow the same route for the same reason.
+                .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
+                    guard press.modifiers.isDisjoint(with: [.command, .option, .control, .shift]),
+                          model.speechController.canJump else {
+                        return .ignored
+                    }
+                    press.key == .leftArrow ? model.jumpBack() : model.jumpForward()
+                    return .handled
+                }
         }
         .defaultSize(width: 1200, height: 800)
         .windowResizability(.contentSize)
@@ -48,6 +57,14 @@ struct AgentsAloudApp: App {
                     togglePlayPause()
                 }
                 .disabled(!model.speechController.isSpeaking && !model.speechController.canResume)
+
+                Button("Back \(model.jumpSeconds) Seconds", action: model.jumpBack)
+                    .keyboardShortcut(.leftArrow, modifiers: .command)
+                    .disabled(!model.speechController.canJump)
+
+                Button("Forward \(model.jumpSeconds) Seconds", action: model.jumpForward)
+                    .keyboardShortcut(.rightArrow, modifiers: .command)
+                    .disabled(!model.speechController.canJump)
 
                 Button("Stop") {
                     model.stopPlayback()

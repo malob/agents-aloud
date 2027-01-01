@@ -129,6 +129,140 @@ struct StreamingAudioPlayerTests {
         #expect(try #require(finishedAt) - resumed > .milliseconds(450))
     }
 
+    // MARK: - Jumping
+
+    @MainActor
+    private final class Jumpable {
+        let player = StreamingAudioPlayer()
+        let continuation: AsyncThrowingStream<Data, Error>.Continuation
+        private(set) var hasFinished = false
+
+        init(rate: Double = 1) throws {
+            let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+            self.continuation = continuation
+            try player.play(
+                stream: stream,
+                sampleRate: 44_100,
+                rate: rate,
+                onFinish: { [weak self] in self?.hasFinished = true },
+                onError: { Issue.record($0) }
+            )
+        }
+
+        func waitForSound() async throws {
+            try await waitUntil { (self.player.position ?? 0) > 0.05 }
+        }
+    }
+
+    @Test
+    @MainActor
+    func jumpsMoveThePositionBothWays() async throws {
+        let speech = try Jumpable()
+        for _ in 1...20 { speech.continuation.yield(silencePCM(milliseconds: 500)) }
+        speech.continuation.finish()
+        try await speech.waitForSound()
+
+        let start = try #require(speech.player.position)
+        speech.player.jump(by: 5)
+        let ahead = try #require(speech.player.position)
+        #expect(abs(ahead - start - 5) < 0.2)
+        speech.player.jump(by: -3)
+        #expect(abs(try #require(speech.player.position) - ahead + 3) < 0.2)
+        // The beginning is as far back as it goes.
+        speech.player.jump(by: -60)
+        #expect(try #require(speech.player.position) < 0.2)
+
+        // It keeps playing from there, and still knows where the end is.
+        speech.player.jump(by: 9.7)
+        try await waitUntil { speech.hasFinished }
+    }
+
+    @Test
+    @MainActor
+    func jumpsCountListeningTimeWhenSpedUp() async throws {
+        let speech = try Jumpable(rate: 2)
+        speech.continuation.yield(silencePCM(milliseconds: 20_000))
+        try await speech.waitForSound()
+        let start = try #require(speech.player.position)
+        speech.player.jump(by: 5)
+        #expect(abs(try #require(speech.player.position) - start - 10) < 0.3)
+        speech.player.stop()
+    }
+
+    @Test
+    @MainActor
+    func jumpingPastTheEndFinishes() async throws {
+        let speech = try Jumpable()
+        speech.continuation.yield(silencePCM(milliseconds: 3_000))
+        speech.continuation.finish()
+        try await speech.waitForSound()
+        // Until the stream has ended, the end isn't known.
+        try await Task.sleep(for: .milliseconds(50))
+        speech.player.jump(by: 5)
+        #expect(speech.hasFinished)
+        #expect(speech.player.isIdle)
+    }
+
+    @Test
+    @MainActor
+    func jumpingWhilePausedStaysPaused() async throws {
+        let speech = try Jumpable()
+        speech.continuation.yield(silencePCM(milliseconds: 3_000))
+        speech.continuation.finish()
+        try await speech.waitForSound()
+        speech.player.pause()
+
+        speech.player.jump(by: 1)
+        let position = try #require(speech.player.position)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(speech.player.position == position)
+
+        // Past the end too: moving on to the next message is for resume.
+        speech.player.jump(by: 30)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(speech.player.isPaused)
+        #expect(!speech.hasFinished)
+        speech.player.resume()
+        try await waitUntil { speech.hasFinished }
+    }
+
+    @Test
+    @MainActor
+    func jumpingAheadOfTheAudioWaitsForIt() async throws {
+        let speech = try Jumpable()
+        speech.continuation.yield(silencePCM(milliseconds: 1_000))
+        try await speech.waitForSound()
+        speech.player.jump(by: 5)
+        let target = try #require(speech.player.position)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(speech.player.position == target)
+
+        // Not there yet, then past it.
+        speech.continuation.yield(silencePCM(milliseconds: 2_000))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(speech.player.position == target)
+        speech.continuation.yield(silencePCM(milliseconds: 3_000))
+        try await waitUntil { (speech.player.position ?? 0) > target + 0.05 }
+        speech.continuation.finish()
+        try await waitUntil(timeout: .seconds(4)) { speech.hasFinished }
+    }
+
+    @Test
+    @MainActor
+    func jumpingPastAnEndThatIsNotKnownYetFinishesOnceItIs() async throws {
+        let speech = try Jumpable()
+        speech.continuation.yield(silencePCM(milliseconds: 1_000))
+        try await speech.waitForSound()
+        speech.player.jump(by: 30)
+        #expect(!speech.hasFinished)
+        // Back again before the rest arrives.
+        speech.player.jump(by: -30)
+        #expect(try #require(speech.player.position) < 0.5)
+        speech.player.jump(by: 30)
+        speech.continuation.finish()
+        try await waitUntil { speech.hasFinished }
+    }
+
     @Test
     @MainActor
     func stopBeforeFinishSuppressesCallbacks() async throws {

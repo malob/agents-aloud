@@ -70,6 +70,10 @@ final class StreamedSpeechPlayback {
         active.eventHandler(.didResume(active.request.playbackID))
     }
 
+    func jump(by seconds: Double) {
+        player.jump(by: seconds)
+    }
+
     func stop() {
         player.stop()
         active = nil

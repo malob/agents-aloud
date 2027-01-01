@@ -47,6 +47,7 @@ struct SuspendedSpeechState: Equatable {
 final class AppModel {
     private static let preferredSpeechBackendKey = "preferredSpeechBackend"
     private static let preferredWordsPerMinuteKey = "preferredWordsPerMinute"
+    private static let jumpSecondsKey = "jumpSeconds"
     private static let preferredElevenLabsVoiceIDKey = "preferredElevenLabsVoiceID"
     private static let speechTextOptimizationEnabledKey = "speechTextOptimizationEnabled"
     private static let speechTextOptimizationModeKey = "speechTextOptimizationMode"
@@ -290,6 +291,17 @@ final class AppModel {
                 return
             }
             userDefaults.set(preferredWordsPerMinute, forKey: Self.preferredWordsPerMinuteKey)
+        }
+    }
+
+    // How far the back and forward buttons move within a message. Limited to
+    // lengths that have a numbered SF Symbol.
+    static let jumpSecondsOptions = [5, 10, 15, 30]
+    static let defaultJumpSeconds = 5
+    var jumpSeconds: Int {
+        didSet {
+            guard oldValue != jumpSeconds else { return }
+            userDefaults.set(jumpSeconds, forKey: Self.jumpSecondsKey)
         }
     }
 
@@ -599,6 +611,9 @@ final class AppModel {
         // keys, which we treat as "use the default."
         let storedWPM = userDefaults.integer(forKey: Self.preferredWordsPerMinuteKey)
         preferredWordsPerMinute = storedWPM > 0 ? storedWPM : Self.defaultWordsPerMinute
+
+        let storedJump = userDefaults.integer(forKey: Self.jumpSecondsKey)
+        jumpSeconds = Self.jumpSecondsOptions.contains(storedJump) ? storedJump : Self.defaultJumpSeconds
 
         // showOnlyFinalAssistantMessages pref. Default false (show the
         // full stream; the final-answers-only view is opt-in) — which is
@@ -1001,6 +1016,14 @@ final class AppModel {
                 )
             }
         )
+    }
+
+    func jumpBack() {
+        speechController.jump(by: -Double(jumpSeconds))
+    }
+
+    func jumpForward() {
+        speechController.jump(by: Double(jumpSeconds))
     }
 
     // User-initiated "stop everything" — active playback + queue +

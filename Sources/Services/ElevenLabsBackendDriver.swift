@@ -122,6 +122,7 @@ final class ElevenLabsBackendDriver: SpeechBackendDriver {
 
     func pause() { playback.pause() }
     func resume() { playback.resume() }
+    func jump(by seconds: Double) { playback.jump(by: seconds) }
     func stop() { playback.stop() }
 
     // Generation speed is pinned to ElevenLabs' natural pace; the WPM

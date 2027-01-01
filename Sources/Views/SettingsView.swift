@@ -59,11 +59,19 @@ private struct SpeechSettingsTab: View {
             }
 
             speechRateSection
+
+            Section("Playback") {
+                Picker("Back and forward buttons", selection: $model.jumpSeconds) {
+                    ForEach(AppModel.jumpSecondsOptions, id: \.self) { seconds in
+                        Text("\(seconds) seconds").tag(seconds)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .frame(
             width: 520,
-            height: model.preferredSpeechBackend == .elevenLabs ? 640 : 400
+            height: model.preferredSpeechBackend == .elevenLabs ? 720 : 480
         )
         .onAppear {
             apiKeyDraft = model.elevenLabsAPIKey ?? ""

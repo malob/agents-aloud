@@ -2068,6 +2068,26 @@ struct AppModelTests {
         #expect(model.speechController.queue.isEmpty)
     }
 
+    @Test
+    @MainActor
+    func jumpButtonsUseTheChosenLength() async throws {
+        let fixture = try makeTestAppModel(configureUserDefaults: { $0.set(7, forKey: "jumpSeconds") })
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        // Seven has no button to show it on.
+        #expect(model.jumpSeconds == 5)
+
+        // Nothing playing, nothing to move in.
+        model.jumpForward()
+        model.speechController.insertAuto(messageID: "m", sourceText: "One", sessionID: "s")
+        try await waitUntil { model.speechController.canJump }
+        model.jumpForward()
+        model.jumpSeconds = 15
+        model.jumpBack()
+        #expect(fixture.fakeDriver.jumps == [5, -15])
+        #expect(fixture.userDefaults.integer(forKey: "jumpSeconds") == 15)
+    }
+
     // MARK: - Suspended-speech chip
 
     @Test
