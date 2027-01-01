@@ -6,12 +6,11 @@ import SQLite3
 // specifically the `threads` table — which is the authoritative,
 // 100%-coverage index of all Codex sessions on the user's machine.
 //
-// Why we use this directly instead of walking ~/.codex/sessions/
-// and parsing each rollout JSONL: a single SELECT query gets us
-// every field the sidebar needs (id, rollout_path, cwd, name, title,
-// first user message, mtime), already filtered for archived runs
-// and sub-agent rollouts. The walk-and-parse approach reads each
-// file just to extract metadata that already lives in this DB.
+// A single SELECT query gets us every field the sidebar needs (id,
+// rollout_path, cwd, name, title, first user message, mtime), already
+// filtered for archived runs and sub-agent rollouts. Walking
+// ~/.codex/sessions/ can't replace it: names and archive state exist only
+// here, and single rollouts reach 11 GB.
 //
 // We target current Codex, not older database schemas. Display names
 // live in `threads.name` (migration 41, "threads name"); `title` can
@@ -52,10 +51,22 @@ final class CodexThreadDatabase: Sendable {
         let updatedAt: Date
     }
 
-    enum DBError: Error {
+    // The descriptions reach the user when there are no sessions to show.
+    enum DBError: LocalizedError {
         case databaseUnavailable(URL)
         case schemaUnsupported(latestMigration: Int64)
         case sqlError(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .databaseUnavailable:
+                return "Codex's session database is missing."
+            case .schemaUnsupported:
+                return "This version of Codex is too old. Update Codex to see its sessions."
+            case let .sqlError(details):
+                return "Couldn't read Codex's session database (\(details))."
+            }
+        }
     }
 
     private let path: URL
@@ -163,8 +174,7 @@ final class CodexThreadDatabase: Sendable {
         // -wal/-shm between the fileExists check and the copy. Losing
         // that race just means the snapshot reads the pre-checkpoint
         // main file: at most one 5s tick of staleness, self-corrected
-        // on the next refresh. Failing the whole load (and dropping to
-        // the title-less filesystem walk) would be strictly worse.
+        // on the next refresh, which beats failing the whole load.
         if fm.fileExists(atPath: liveWAL) {
             try? fm.copyItem(atPath: liveWAL, toPath: snapshotWAL)
         }
@@ -303,7 +313,7 @@ final class CodexThreadDatabase: Sendable {
         }
         // Don't reject newer migrations just because unrelated columns
         // changed. The SELECT still requires the current column names;
-        // a breaking change takes the normal storage-error fallback.
+        // a breaking change fails the load like any other storage error.
     }
 
     private func readText(stmt: OpaquePointer, column: Int32) -> String {

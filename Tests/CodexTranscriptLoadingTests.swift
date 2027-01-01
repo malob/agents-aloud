@@ -62,8 +62,6 @@ struct CodexTranscriptLoadingTests {
         let url = directory.appendingPathComponent("rollout-2026-12-31T00-00-00-00000000-0000-0000-0000-000000000001.jsonl")
         try contents.write(to: url, atomically: false, encoding: .utf8)
         let service = CodexStorageService(
-            sessionsRoot: directory,
-            archivedSessionsRoot: directory,
             threadDatabase: CodexThreadDatabase(path: directory.appendingPathComponent("none.sqlite")),
             maximumScanBytes: maximumScanBytes
         )

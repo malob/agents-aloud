@@ -119,6 +119,34 @@ struct CodexThreadDatabaseTests {
         #expect(after.transcriptURL == before.transcriptURL)
     }
 
+    // "No Codex here" and "couldn't read Codex's list" must stay apart: the
+    // caller keeps its last known sessions only for the second.
+    @Test
+    func missingDatabaseMeansNoSessionsButAnUnreadableOneThrows() async throws {
+        let temporaryRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-CodexUnreadableTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporaryRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporaryRoot) }
+        let dbURL = temporaryRoot.appendingPathComponent("state_5.sqlite", isDirectory: false)
+        let service = makeCodexStorageService(databaseURL: dbURL)
+
+        #expect(try await service.loadSessions(minimumCount: 0).isEmpty)
+
+        try Data("not a database".utf8).write(to: dbURL)
+        await #expect(throws: CodexThreadDatabase.DBError.self) {
+            try await service.loadSessions(minimumCount: 0)
+        }
+
+        // A Codex whose index has no `name` column yet.
+        try FileManager.default.removeItem(at: dbURL)
+        let writer = try openCodexStateDatabase(at: dbURL)
+        try exec("CREATE TABLE _sqlx_migrations (version INTEGER); INSERT INTO _sqlx_migrations VALUES (40);", db: writer)
+        sqlite3_close_v2(writer)
+        await #expect(throws: CodexThreadDatabase.DBError.self) {
+            try await service.loadSessions(minimumCount: 0)
+        }
+    }
+
     // Codex v149 relocated state_5.sqlite into a `sqlite/`
     // subdirectory; the old top-level path lingers and goes stale.
     // Prefer the relocated DB when it exists, else the legacy path.
@@ -139,8 +167,7 @@ struct CodexThreadDatabaseTests {
             try fileManager.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
         }
 
-        // Neither present yet → legacy (Codex's current default home; also
-        // keeps triggering the filesystem-walk fallback as before).
+        // Neither present yet → legacy (Codex's current default home).
         #expect(CodexThreadDatabase.preferredDatabaseURL(codexDirectory: codexDir) == legacy)
 
         // Legacy only.
@@ -164,7 +191,7 @@ struct CodexThreadDatabaseTests {
     // A read-only connection cannot open that file (it would need to
     // create the -shm index, which needs write access), so the
     // snapshot must be opened read-write or every load fails with
-    // SQLITE_CANTOPEN and the sidebar drops to the filesystem walk.
+    // SQLITE_CANTOPEN.
     @Test
     func loadThreadsOpensCheckpointedWALDatabaseWithoutSidecars() throws {
         let temporaryRoot = FileManager.default.temporaryDirectory
@@ -229,12 +256,7 @@ private func makeCodexStateDatabase(at url: URL) throws {
 }
 
 private func makeCodexStorageService(databaseURL: URL) -> CodexStorageService {
-    let missingRoot = databaseURL.deletingLastPathComponent().appendingPathComponent("missing-sessions")
-    return CodexStorageService(
-        sessionsRoot: missingRoot,
-        archivedSessionsRoot: missingRoot,
-        threadDatabase: CodexThreadDatabase(path: databaseURL)
-    )
+    CodexStorageService(threadDatabase: CodexThreadDatabase(path: databaseURL))
 }
 
 private func sqlLiteral(_ value: String?) -> String {

@@ -1,9 +1,8 @@
 import Foundation
-import OSLog
 
 // Parses Codex CLI rollout JSONL files (`~/.codex/sessions/YYYY/MM/DD/
-// rollout-<TIMESTAMP>-<UUID>.jsonl`) into TranscriptMessage / summary
-// values the rest of the app already understands.
+// rollout-<TIMESTAMP>-<UUID>.jsonl`) into TranscriptMessage values the rest
+// of the app already understands.
 //
 // Per-line schema (from the canonical Rust source in
 // codex-rs/protocol/src/protocol.rs at `RolloutLine` / `RolloutItem`):
@@ -11,12 +10,8 @@ import OSLog
 //   { "timestamp": "...", "type": "...", "payload": {...} }
 //
 // Five `type` values exist (snake_case): `session_meta`, `response_item`,
-// `compacted`, `turn_context`, `event_msg`. We care about four:
+// `compacted`, `turn_context`, `event_msg`. We care about three:
 //
-// - `session_meta` (always the first line) — header for the conversation.
-//   Fields we use: `id`, `timestamp`, `cwd`, `agent_nickname` /
-//   `agent_role` (presence ⇒ this is a sub-agent run; we hide those
-//   from the sidebar), `originator`, `source`.
 // - `response_item` with `payload.type == "message"` — actual
 //   conversation turns. We surface roles `user` and `assistant` and
 //   drop `developer` (system-prompt-style instructions).
@@ -37,42 +32,8 @@ import OSLog
 // Assistant messages with a non-final `phase` (`commentary`) are kept but
 // marked intermediate. The phase is exact: in 369 of 369 finished turns
 // checked, `final_answer` was the last message before `task_complete`.
-@MainActor
-final class CodexTranscriptParser {
-    private let logger = Logger(subsystem: "me.malob.agentsaloud", category: "CodexTranscriptParser")
-
-    // What we extract from a session file's metadata + first user
-    // message, without doing the full transcript parse. Used by the
-    // storage service to populate the sidebar without reading every
-    // message.
-    struct Summary {
-        let sessionID: String
-        let cwd: String
-        let firstUserPrompt: String?
-        let derivedTitle: String
-        let isSubagent: Bool
-        // True when at least one user/assistant message was decoded
-        // — used by storage callers to drop "rollouts that died
-        // before any real turn." Cheaper than carrying a raw count
-        // for callers that don't need it.
-        let hasContent: Bool
-    }
-
-    // MARK: - Public API
-
-    nonisolated func parseTranscript(from url: URL) throws -> [TranscriptMessage] {
-        let data = try Data(contentsOf: url)
-        return Self.parseTranscript(data: data, sessionID: Self.sessionID(from: url))
-    }
-
-    nonisolated func summarize(transcriptAt url: URL) throws -> Summary? {
-        let data = try Data(contentsOf: url)
-        return Self.summarize(data: data, sessionID: Self.sessionID(from: url))
-    }
-
-    // MARK: - Implementation
-
-    nonisolated static func parseTranscript(data: Data, sessionID: String) -> [TranscriptMessage] {
+enum CodexTranscriptParser {
+    static func parseTranscript(data: Data, sessionID: String) -> [TranscriptMessage] {
         var messages: [TranscriptMessage] = []
         var occurrences: [String: Int] = [:]
         let dateParsers = ISO8601DateParsers()
@@ -90,76 +51,11 @@ final class CodexTranscriptParser {
         return messages
     }
 
-    nonisolated static func summarize(data: Data, sessionID: String) -> Summary? {
-        var cwd: String?
-        var isSubagent = false
-        var firstUserPrompt: String?
-        var hasContent = false
-        let dateParsers = ISO8601DateParsers()
-
-        forEachLine(in: data) { line in
-            guard let dict = decodeJSON(line) else { return }
-            guard let type = dict["type"] as? String else { return }
-            let payload = dict["payload"] as? [String: Any]
-
-            switch type {
-            case "session_meta":
-                if let p = payload {
-                    cwd = p["cwd"] as? String
-                    if (p["agent_nickname"] as? String) != nil ||
-                       (p["agent_role"] as? String) != nil {
-                        isSubagent = true
-                    }
-                    // `source` can be an object with a `subagent` key, or
-                    // the string "exec" for a `codex exec` run. Those, and runs
-                    // started by Claude Code's Codex plugin, aren't
-                    // user-driven, so they stay out of the sidebar.
-                    if let source = p["source"] as? [String: Any],
-                       source["subagent"] != nil {
-                        isSubagent = true
-                    }
-                    if p["source"] as? String == "exec" || p["originator"] as? String == "Claude Code" {
-                        isSubagent = true
-                    }
-                }
-            case "response_item":
-                var occurrences: [String: Int] = [:]  // summarize never uses the IDs
-                if let extracted = extractMessage(
-                    from: dict,
-                    sessionID: sessionID,
-                    occurrences: &occurrences,
-                    dateParsers: dateParsers
-                ) {
-                    hasContent = true
-                    if firstUserPrompt == nil, extracted.role == .user {
-                        firstUserPrompt = extracted.text
-                    }
-                }
-            case "compacted":
-                if let p = payload, let message = p["message"] as? String, !message.isEmpty {
-                    hasContent = true
-                }
-            default:
-                break
-            }
-        }
-
-        guard let cwd else { return nil }
-        return Summary(
-            sessionID: sessionID,
-            cwd: cwd,
-            firstUserPrompt: firstUserPrompt,
-            derivedTitle: deriveTitle(firstUserPrompt: firstUserPrompt, cwd: cwd),
-            isSubagent: isSubagent,
-            hasContent: hasContent
-        )
-    }
-
     // MARK: - Per-line extraction
 
     // Returns a TranscriptMessage if the line is a user/assistant
     // text turn worth showing, nil otherwise.
-    private nonisolated static func extractMessage(
+    private static func extractMessage(
         from dict: [String: Any],
         sessionID: String,
         occurrences: inout [String: Int],
@@ -211,7 +107,7 @@ final class CodexTranscriptParser {
     // counter is positional among exact duplicates, which is the
     // remaining (vanishingly rare: identical text in the same
     // millisecond) identity instability.
-    private nonisolated static func stableMessageID(
+    private static func stableMessageID(
         sessionID: String,
         kind: String,
         role: TranscriptMessage.Role,
@@ -230,7 +126,7 @@ final class CodexTranscriptParser {
         return occurrence == 0 ? "\(sessionID)-\(key)" : "\(sessionID)-\(key)-\(occurrence)"
     }
 
-    private nonisolated static func extractResponseItem(
+    private static func extractResponseItem(
         payload: [String: Any]?,
         timestamp: Date,
         sessionID: String,
@@ -286,7 +182,7 @@ final class CodexTranscriptParser {
 
     // A question's own text already contains what it asks, so the item's
     // separate `questions` list adds nothing.
-    private nonisolated static func extractMessageToUser(
+    private static func extractMessageToUser(
         payload: [String: Any]?,
         timestamp: Date,
         sessionID: String,
@@ -320,7 +216,7 @@ final class CodexTranscriptParser {
         )
     }
 
-    private nonisolated static func extractCompacted(
+    private static func extractCompacted(
         payload: [String: Any]?,
         timestamp: Date,
         sessionID: String,
@@ -347,7 +243,7 @@ final class CodexTranscriptParser {
     // Pull the user-visible text out of a content array. Each item is
     // a dict with a `type` ("input_text" / "output_text" / others) and
     // a `text` field. We concatenate text-bearing items in order.
-    private nonisolated static func collectText(from contentValue: Any?) -> String {
+    private static func collectText(from contentValue: Any?) -> String {
         guard let content = contentValue as? [[String: Any]] else {
             // Some older lines have content as a plain String.
             if let plain = contentValue as? String {
@@ -367,7 +263,7 @@ final class CodexTranscriptParser {
     // is a single XML-style block matching one of the known wrappers
     // Codex injects. Anything that combines a wrapper with real prose
     // still surfaces (the user's prose is what matters).
-    private nonisolated static func isBoilerplate(_ text: String) -> Bool {
+    private static func isBoilerplate(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let wrappers = [
             "<environment_context>",
@@ -394,7 +290,7 @@ final class CodexTranscriptParser {
 
     // MARK: - Helpers
 
-    nonisolated static func sessionID(from url: URL) -> String {
+    static func sessionID(from url: URL) -> String {
         // Filename pattern: rollout-<ISO_TIMESTAMP>-<UUID>.jsonl
         let stem = url.deletingPathExtension().lastPathComponent
         // The UUID is the last hyphen-separated 5-section block; look
@@ -407,13 +303,13 @@ final class CodexTranscriptParser {
         return stem
     }
 
-    private nonisolated static func decodeJSON(_ line: String) -> [String: Any]? {
+    private static func decodeJSON(_ line: String) -> [String: Any]? {
         guard let data = line.data(using: .utf8) else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
     // Minimal-allocation line iterator over UTF-8 JSONL data.
-    private nonisolated static func forEachLine(
+    private static func forEachLine(
         in data: Data,
         body: (String) -> Void
     ) {
@@ -424,20 +320,5 @@ final class CodexTranscriptParser {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if !trimmed.isEmpty { body(trimmed) }
         }
-    }
-
-    private nonisolated static func deriveTitle(firstUserPrompt: String?, cwd: String) -> String {
-        if let prompt = firstUserPrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !prompt.isEmpty {
-            // Take the first non-empty line, capped at ~80 chars.
-            let firstLine = prompt
-                .split(whereSeparator: \.isNewline)
-                .first
-                .map(String.init) ?? prompt
-            return firstLine.count > 80 ? String(firstLine.prefix(80)) + "…" : firstLine
-        }
-        // Fallback: project name from cwd.
-        let name = URL(fileURLWithPath: cwd).lastPathComponent
-        return name.isEmpty ? "Untitled session" : "Session in \(name)"
     }
 }

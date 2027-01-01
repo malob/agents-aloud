@@ -69,16 +69,9 @@ private final class LiveSpeakToastPresenterSpy: LiveSpeakToastPresenting {
 // Factored helper: makeTestAppModel returns a fully-wired AppModel with
 // test-scoped temp dirs, fake watcher, fake speech drivers, and unique
 // UserDefaults + Keychain services so parallel tests don't collide.
-// A CodexStorageService pointing at paths that don't exist. The
-// service handles missing directories + DBs gracefully (returns [])
-// — this keeps AppModel.refreshSessions() from accidentally walking
-// the dev machine's real ~/.codex/sessions or reading
-// ~/.codex/state_5.sqlite on every test that calls .start().
-//
-// Note both the sessions roots AND the thread database path must
-// be sandboxed; without overriding `threadDatabase`, CodexStorageService
-// would use the default DB at ~/.codex/state_5.sqlite and tests
-// would see real Codex sessions show up in the model.
+// A CodexStorageService whose database doesn't exist, so it has no
+// sessions. Without overriding `threadDatabase`, tests that call .start()
+// would read the dev machine's real ~/.codex/state_5.sqlite.
 @MainActor
 private func sandboxedLiveSessionRegistry() -> ClaudeSessionRegistry {
     // Nonexistent directory => loadLiveSessions() returns nil and
@@ -93,11 +86,8 @@ private func sandboxedLiveSessionRegistry() -> ClaudeSessionRegistry {
 
 @MainActor
 private func sandboxedCodexStorageService() -> CodexStorageService {
-    let nonexistent = URL(fileURLWithPath: "/var/empty/codex-tests-no-sessions-\(UUID().uuidString)", isDirectory: true)
     let nonexistentDB = URL(fileURLWithPath: "/var/empty/codex-tests-no-db-\(UUID().uuidString).sqlite", isDirectory: false)
     return CodexStorageService(
-        sessionsRoot: nonexistent,
-        archivedSessionsRoot: nonexistent,
         threadDatabase: CodexThreadDatabase(path: nonexistentDB)
     )
 }
@@ -221,26 +211,13 @@ private func makeTestAppModel(
     let speechController = SpeechController(
         systemVoiceDriver: fakeDriver
     )
-    // Sandboxed Codex storage pointing at empty temp dirs and a
-    // non-existent DB — without these, the default
-    // CodexStorageService() points at the real ~/.codex/sessions/
-    // and ~/.codex/state_5.sqlite on the dev machine and tests would
-    // see real Codex sessions / walk (potentially huge) rollout
-    // files for every model.start().
-    let codexSessionsRoot = temporaryRoot.appendingPathComponent("codex-sessions", isDirectory: true)
-    let codexArchivedRoot = temporaryRoot.appendingPathComponent("codex-archived", isDirectory: true)
+    // Not created here, so there are no Codex sessions; without the
+    // override, tests would read the dev machine's ~/.codex/state_5.sqlite.
     let codexDBPath = temporaryRoot.appendingPathComponent("codex-state.sqlite", isDirectory: false)
-    try fileManager.createDirectory(at: codexSessionsRoot, withIntermediateDirectories: true)
-    try fileManager.createDirectory(at: codexArchivedRoot, withIntermediateDirectories: true)
-    // Intentionally do NOT create codexDBPath — the DB load path
-    // returns databaseUnavailable when the file is missing, exercising
-    // the filesystem-fallback code path in tests.
 
     let model = AppModel(
         storageService: ClaudeStorageService(projectsRoot: projectsRoot),
         codexStorageService: CodexStorageService(
-            sessionsRoot: codexSessionsRoot,
-            archivedSessionsRoot: codexArchivedRoot,
             threadDatabase: CodexThreadDatabase(path: codexDBPath)
         ),
         speechController: speechController,
@@ -427,7 +404,6 @@ struct AppModelTests {
         let projectsRoot = temporaryRoot.appendingPathComponent("missing-projects", isDirectory: true)
         let codexDBPath = temporaryRoot.appendingPathComponent("codex-state.sqlite", isDirectory: false)
         try makeCodexStateDatabase(at: codexDBPath, threads: [(id: "codex-thread-1", updatedAt: Date())])
-        let missingCodexRoot = temporaryRoot.appendingPathComponent("missing-codex-sessions", isDirectory: true)
         let userDefaults = InMemoryUserDefaults()
         defer {
             try? fileManager.removeItem(at: temporaryRoot)
@@ -436,8 +412,6 @@ struct AppModelTests {
         let model = AppModel(
             storageService: ClaudeStorageService(projectsRoot: projectsRoot),
             codexStorageService: CodexStorageService(
-                sessionsRoot: missingCodexRoot,
-                archivedSessionsRoot: missingCodexRoot,
                 threadDatabase: CodexThreadDatabase(path: codexDBPath)
             ),
             speechController: SpeechController(),
@@ -452,6 +426,23 @@ struct AppModelTests {
         #expect(model.sessions.map(\.id) == ["codex-thread-1"])
         #expect(model.sessions.first?.source == .codex)
         #expect(model.errorMessage == nil)
+    }
+
+    @Test
+    @MainActor
+    func unreadableCodexDatabaseKeepsItsSessions() async throws {
+        let fileManager = FileManager.default
+        let fixture = try makeTestAppModel()
+        defer { fixture.cleanup() }
+        let codexDBPath = fixture.temporaryRoot.appendingPathComponent("codex-state.sqlite", isDirectory: false)
+        try makeCodexStateDatabase(at: codexDBPath, threads: [(id: "codex-thread-1", updatedAt: Date())])
+        await fixture.model.start()
+        #expect(fixture.model.sessions.map(\.id) == ["codex-thread-1"])
+
+        try fileManager.removeItem(at: codexDBPath)
+        try Data("not a database".utf8).write(to: codexDBPath)
+        await fixture.model.refreshSessions()
+        #expect(fixture.model.sessions.map(\.id) == ["codex-thread-1"])
     }
 
     @Test
@@ -483,13 +474,10 @@ struct AppModelTests {
             .write(to: registryDirectory.appendingPathComponent("\(pid).json"), atomically: true, encoding: .utf8)
         let codexDBPath = temporaryRoot.appendingPathComponent("codex-state.sqlite", isDirectory: false)
         try makeCodexStateDatabase(at: codexDBPath, threads: [(id: "codex-thread-1", updatedAt: Date())])
-        let missingCodexRoot = temporaryRoot.appendingPathComponent("missing-codex-sessions", isDirectory: true)
 
         let model = AppModel(
             storageService: ClaudeStorageService(projectsRoot: projectsRoot),
             codexStorageService: CodexStorageService(
-                sessionsRoot: missingCodexRoot,
-                archivedSessionsRoot: missingCodexRoot,
                 threadDatabase: CodexThreadDatabase(path: codexDBPath)
             ),
             speechController: SpeechController(systemVoiceDriver: FakeSpeechBackendDriver()),
@@ -670,13 +658,10 @@ struct AppModelTests {
                 (id: id, updatedAt: Date().addingTimeInterval(TimeInterval(-60 * offset)))
             }
         )
-        let missingCodexRoot = temporaryRoot.appendingPathComponent("missing-codex-sessions", isDirectory: true)
 
         let model = AppModel(
             storageService: ClaudeStorageService(projectsRoot: projectsRoot),
             codexStorageService: CodexStorageService(
-                sessionsRoot: missingCodexRoot,
-                archivedSessionsRoot: missingCodexRoot,
                 threadDatabase: CodexThreadDatabase(path: codexDBPath)
             ),
             speechController: SpeechController(),
@@ -725,13 +710,10 @@ struct AppModelTests {
             at: codexDBPath,
             threads: [(id: "stale-codex", updatedAt: Date().addingTimeInterval(-5 * 24 * 60 * 60))]
         )
-        let missingCodexRoot = temporaryRoot.appendingPathComponent("missing-codex-sessions", isDirectory: true)
 
         let model = AppModel(
             storageService: ClaudeStorageService(projectsRoot: projectsRoot),
             codexStorageService: CodexStorageService(
-                sessionsRoot: missingCodexRoot,
-                archivedSessionsRoot: missingCodexRoot,
                 threadDatabase: CodexThreadDatabase(path: codexDBPath)
             ),
             speechController: SpeechController(),

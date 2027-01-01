@@ -26,7 +26,7 @@ Sources/
 │   ├── ClaudeSessionRegistry     reads ~/.claude/sessions/ (live CLI processes; sidebar source)
 │   ├── ClaudeStorageService      actor; summarizes live sessions' JSONL (walk fallback), mtime/size-cached
 │   ├── ClaudeTranscriptParser    nonisolated; Claude JSONL → TranscriptMessage[]
-│   ├── CodexStorageService       actor; reads ~/.codex/sessions/, backward + incremental loads
+│   ├── CodexStorageService       actor; session list from the database, backward + incremental rollout loads
 │   ├── CodexThreadDatabase       SQLite session index reader; freshest root/sqlite state_5.sqlite under ~/.codex/
 │   ├── CodexTranscriptParser     nonisolated; Codex rollout JSONL → TranscriptMessage[]
 │   ├── TranscriptFileWatcher     DispatchSource on the selected file + retry on ENOENT
@@ -98,8 +98,11 @@ Sources/
 - **Codex sessions are indexed via SQLite, snapshotted before every
   read.** The `threads` table is the authoritative session list;
   display names and archive state are read there (the rollout JSONL has no
-  title field), so we can't fall back to walking the filesystem for
-  sidebar parity with `codex` itself. **Display names come from `threads.name`,
+  title field). **There is no filesystem fallback.** One existed: any database
+  error made every poll read the last hour's rollouts whole, and they reach
+  11 GB (a 600 MB one took 7 s and 1.9 GB of memory). A missing database means
+  no sessions; any other error throws, and AppModel keeps its last known list.
+  **Display names come from `threads.name`,
   not `threads.title`.** Verified 2026-08-30: `name` held "Debug speech
   rewriting" while `title` still held the full initial prompt. The query
   requires `name` (added by migration 41); no legacy-schema detection.
@@ -136,9 +139,7 @@ Sources/
   WAL-mode database on a read-only connection unless a valid -shm
   already exists, and a cleanly-exited Codex checkpoints and deletes
   the sidecars — a read-only open of the bare snapshot then fails
-  with SQLITE_CANTOPEN at the first statement (this bug shipped:
-  every poll tick fell back to the title-less filesystem walk
-  whenever Codex wasn't running).
+  with SQLITE_CANTOPEN at the first statement (this bug shipped).
   See: [CodexThreadDatabase.swift](Sources/Services/CodexThreadDatabase.swift),
   [CodexStorageService.swift](Sources/Services/CodexStorageService.swift)
 
@@ -831,7 +832,7 @@ Sources/
   see `ClaudeStorageServiceTests` for the canonical shape.
 - **OSLog:** subsystem is `me.malob.agentsaloud`; one category per
   service (`Storage`, `CodexStorage`, `TranscriptParser`,
-  `CodexTranscriptParser`, `Speech`, `ElevenLabsDriver`,
+  `Speech`, `ElevenLabsDriver`,
   `StreamingAudioPlayer`, `AppModel`, `Perf`, …). Stream with
   `log stream --info --style compact --predicate 'subsystem == "me.malob.agentsaloud"'`,
   scope further with `&& category == "X"` as needed.
