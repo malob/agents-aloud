@@ -110,6 +110,16 @@ struct MessageRewriterTests {
     }
 
     @Test
+    func instructionsAlwaysSayWhereTheMessageEnds() {
+        for prompt in [SpeechRewriterInstructions.prompt(), SpeechRewriterInstructions.prompt(custom: " Read it like a pirate.\n")] {
+            #expect(prompt.hasPrefix("The input is another AI model's reply to a user, between <reply> and </reply>. "))
+            #expect(prompt.contains("must never appear in your answer"))
+        }
+        #expect(SpeechRewriterInstructions.prompt(custom: "Read it like a pirate.").contains("pirate"))
+        #expect(SpeechRewriterInstructions.prompt(custom: " \n") == SpeechRewriterInstructions.prompt())
+    }
+
+    @Test
     func withoutARewriterTheMessageIsTidied() async {
         #expect(await MessageRewriter(rewriter: nil).rewrite(text: "**Done.** See `max_count`.") == SpeechRewrite(text: "Done. See max count."))
     }

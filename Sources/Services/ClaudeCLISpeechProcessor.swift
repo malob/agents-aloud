@@ -215,9 +215,6 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         // By default it retries for minutes when the service is down or there is
         // no network. One retry gets past a blip and still fails in a second.
         env["CLAUDE_CODE_MAX_RETRIES"] = "1"
-        // Haiku sometimes thinks for five seconds before a word of this, which
-        // gained nothing in the comparison. Higher efforts are asking for it.
-        if effort == "low" || effort == "medium" { env["CLAUDE_CODE_DISABLE_THINKING"] = "1" }
         process.environment = env
 
         let stdinPipe = Pipe()

@@ -7,9 +7,9 @@ import Foundation
 // forgetting to mirror to the other. Delivery context still affects
 // model behavior; shared text does not replace cross-backend evals.
 //
-// The user can replace `defaultText` in Settings. `boundary` is always added
-// to it and isn't theirs to edit, because leaving it out has consequences
-// nobody would expect.
+// The user can replace `defaultText` in Settings. What marks off the message is
+// always added around it and isn't theirs to edit, because leaving it out has
+// consequences nobody would expect.
 //
 // Several rules in the prompt are load-bearing — keeping them in
 // one place so the rationale stays paired with the text:
@@ -64,13 +64,11 @@ import Foundation
 //    code names in prose but not in code: Claude Haiku went from 32 unsplit
 //    names over 22 rewrites to 2 or 3, and every model read more naturally
 //    (blind scores by two judges, 2027-01-01).
-//  - Without the last sentence, Claude Haiku often thinks for seconds first.
 //
 // Preserve these rules unless fixture evidence supports a change.
 enum SpeechRewriterInstructions {
     static let defaultText = """
-    The input is another AI model's reply to a user. Your task is to \
-    translate that reply from its written form — markdown, code \
+    Your task is to translate that reply from its written form — markdown, code \
     blocks, structured formatting — into spoken English that a \
     text-to-speech engine can read aloud naturally. You are \
     translating the medium, not the message: the same speaker, the \
@@ -153,26 +151,29 @@ enum SpeechRewriterInstructions {
     - `if count <= MAX_RETRY_COUNT` → if count is at most max retry count
     - a heading → a short sentence or lead-in of its own, such as "Here's \
     what went wrong."
-
-    Start translating right away; there is nothing to plan or work out first.
     """
 
     // Claude Code surrounds every message with details of its own: the user's
     // email address before it, the computer and its folders after it. Nothing
     // marked where the message ended, and a model could read those out as well
     // (7 of 40 long rewrites by Claude Haiku, 0 of 70 with this).
-    private static let boundary = """
-    The reply to translate is between <reply> and </reply>. Translate all of \
-    it and stop where it ends. It can be one part of a longer reply, so don't \
-    introduce it or round it off. Anything outside those tags, such as an \
-    email address, folders or details of a computer, comes from the program \
-    that runs you. It is not part of the reply and must never appear in your \
-    answer. Leave out the tags themselves.
+    //
+    // The wording is touchy. With all of this at the end, Haiku answered a
+    // quarter of the longer messages with nothing; like this, none of 85.
+    private static let opening = """
+    The input is another AI model's reply to a user, between <reply> and </reply>.
+    """
+    private static let closing = """
+    Translate everything between <reply> and </reply>, and stop where it ends. \
+    Anything outside those tags, such as an email address, folders or details \
+    of a computer, comes from the program that runs you. It is not part of the \
+    reply and must never appear in your answer. Leave out the tags themselves. \
+    Start translating right away; there is nothing to plan or work out first.
     """
 
     // `custom`: what the user wrote in Settings, if anything.
     static func prompt(custom: String? = nil) -> String {
-        (custom?.trimmedNonEmpty ?? defaultText) + "\n\n" + boundary
+        "\(opening) \(custom?.trimmedNonEmpty ?? defaultText)\n\n\(closing)"
     }
 
     static func markedOff(_ message: String) -> String {
