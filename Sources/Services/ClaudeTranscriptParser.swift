@@ -105,7 +105,7 @@ enum ClaudeTranscriptParser {
     }
 
     // Returns nil when the file is a dead-artifact session — no user turns,
-    // no assistant turns, no user prompt. This primarily catches the tiny
+    // no assistant turns. This primarily catches the tiny
     // one-line JSONLs that `claude --print --no-session-persistence` writes
     // to `~/.claude/projects/-private-var-folders-.../` containing only an
     // `ai-title` record. Our own Claude-CLI speech rewriter produces one
@@ -149,6 +149,11 @@ enum ClaudeTranscriptParser {
             // ordered run.
             if let message = makeTranscriptMessage(from: entry, using: dateParsers) {
                 lastActivityAt = max(lastActivityAt ?? message.timestamp, message.timestamp)
+                // Only what the user typed: this can become the title, which
+                // is spoken.
+                if firstPrompt == nil, message.role == .user {
+                    firstPrompt = message.text
+                }
             }
 
             if let decodedSessionID = normalized(entry.sessionID) {
@@ -172,22 +177,14 @@ enum ClaudeTranscriptParser {
                let decodedTitle = normalized(entry.aiTitle) {
                 aiTitle = decodedTitle
             }
-
-            if firstPrompt == nil,
-               entry.type == "user",
-               entry.isMeta != true,
-               entry.message?.role == "user",
-               let prompt = entry.message?.content.plainUserText?.trimmedNonEmpty {
-                firstPrompt = prompt
-            }
         }
 
         logDroppedLineCount(droppedLineCount, operation: "summarize")
 
         // Drop sessions that are purely metadata (ai-title / custom-title
-        // without any real turns and no first prompt). See the comment on
-        // this function for the motivating case.
-        guard lastActivityAt != nil || firstPrompt != nil else {
+        // without any real turns). See the comment on this function for the
+        // motivating case.
+        guard lastActivityAt != nil else {
             return nil
         }
 
@@ -211,7 +208,8 @@ enum ClaudeTranscriptParser {
             ?? normalized(customTitle)
             ?? normalized(aiTitle)
             ?? normalized(sessionMetadata?.summary)
-            ?? summarizedPrompt(firstPrompt, fallback: sessionID)
+            ?? summarizedPrompt(firstPrompt)
+            ?? untitledName(projectPath: projectPath)
 
         return SessionSummary(
             id: sessionID,
@@ -406,15 +404,15 @@ enum ClaudeTranscriptParser {
         return trimmedValue.isEmpty ? nil : trimmedValue
     }
 
-    private static func summarizedPrompt(_ prompt: String?, fallback: String) -> String {
-        let base = normalized(prompt?.replacingOccurrences(of: "\n", with: " ")) ?? fallback
+    private static func summarizedPrompt(_ prompt: String?) -> String? {
+        guard let prompt = normalized(prompt?.replacingOccurrences(of: "\n", with: " ")) else { return nil }
         let maxLength = 88
+        return prompt.count > maxLength ? String(prompt.prefix(maxLength - 1)) + "…" : prompt
+    }
 
-        guard base.count > maxLength else {
-            return base
-        }
-
-        return String(base.prefix(maxLength - 1)) + "…"
+    private static func untitledName(projectPath: String?) -> String {
+        guard let projectPath else { return "Untitled session" }
+        return "Session in \(URL(fileURLWithPath: projectPath).lastPathComponent)"
     }
 
     private static func logDroppedLineCount(_ droppedLineCount: Int, operation: String) {

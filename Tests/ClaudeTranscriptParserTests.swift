@@ -175,6 +175,40 @@ struct ClaudeTranscriptParserTests {
         #expect(summary?.summary == "Real first prompt")
     }
 
+    // The title is spoken ("From ..."), so an untitled session is named after
+    // something the user typed or its project, never after text Claude Code or
+    // another agent put in their place.
+    @Test
+    func untitledSessionsAreNamedAfterWhatTheUserTyped() throws {
+        func title(_ prompts: (content: String, origin: String?)..., cwd: String? = "/Users/demo/project") throws -> String? {
+            let lines = try prompts.enumerated().map { index, prompt in
+                var record: [String: Any] = [
+                    "type": "user", "uuid": "u\(index)", "timestamp": "2026-12-31T20:00:0\(index).000Z",
+                    "sessionId": "session-123", "message": ["role": "user", "content": prompt.content],
+                ]
+                record["cwd"] = cwd
+                record["origin"] = prompt.origin.map { ["kind": $0] }
+                return String(decoding: try JSONSerialization.data(withJSONObject: record), as: UTF8.self)
+            }
+            let reply = #"{"type":"assistant","uuid":"a","timestamp":"2026-12-31T20:01:00.000Z","sessionId":"session-123","message":{"role":"assistant","content":[{"type":"text","text":"On it."}]}}"#
+            return ClaudeTranscriptParser.summarizeTranscript(
+                (lines + [reply]).joined(separator: "\n"),
+                fileURL: URL(fileURLWithPath: "/tmp/-Users-demo-project/session-123.jsonl"),
+                modifiedAt: Date(timeIntervalSince1970: 1_713_374_400),
+                projectMetadataIndex: ProjectMetadataIndex()
+            )?.summary
+        }
+        let command = "<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>main</command-args>"
+        let brief = "You are one of several reviewers."
+        let notice = "<task-notification>\n<task-id>a1</task-id>\n</task-notification>"
+
+        #expect(try title((command, nil)) == "/review main")
+        #expect(try title((brief, nil), (notice, "task-notification"), ("Look at the parser", "human")) == "Look at the parser")
+        #expect(try title((brief, nil)) == "Session in project")
+        #expect(try title((notice, "task-notification")) == "Session in project")
+        #expect(try title((brief, nil), cwd: nil) == "Untitled session")
+    }
+
     @Test
     func summarizeTranscriptUsesFilenameProjectWhenCwdIsMissingAndTruncatesPromptFallback() {
         let longPrompt = String(repeating: "A", count: 120)

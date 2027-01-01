@@ -56,6 +56,24 @@ enum TranscriptTailReader {
         return try handle.read(upToCount: offset - start) ?? Data()
     }
 
+    // The first `count` lines, read in small pieces so a long file isn't loaded
+    // for the sake of its opening.
+    static func readLeadingLines(url: URL, count: Int) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var data = Data()
+        var remaining = count
+        while remaining > 0, let chunk = try handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
+            var searchStart = chunk.startIndex
+            while remaining > 0, let newline = chunk[searchStart...].firstIndex(of: 0x0A) {
+                searchStart = chunk.index(after: newline)
+                remaining -= 1
+            }
+            data.append(remaining > 0 ? chunk : chunk[..<searchStart])
+        }
+        return data
+    }
+
     static func readTrailingWindow(url: URL, windowSize: Int) throws -> Window {
         var url = url
         url.removeAllCachedResourceValues()

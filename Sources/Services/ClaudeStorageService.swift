@@ -102,13 +102,11 @@ actor ClaudeStorageService {
     // sees only a handful of paths per refresh, and evicting to that
     // set would cold-start the walk fallback.
     func loadSessions(live liveSessions: [LiveClaudeSession]) async throws -> [SessionSummary] {
-        try await PerfLog.time("Storage.loadSessionsLive") {
+        await PerfLog.time("Storage.loadSessionsLive") {
             var summaries: [SessionSummary] = []
             for live in liveSessions {
                 do {
                     summaries.append(try await summaryForLiveSession(live))
-                } catch is CancellationError {
-                    throw CancellationError()
                 } catch {
                     // One unreadable or just-deleted transcript mustn't take
                     // every other live session down with it.
@@ -346,9 +344,9 @@ actor ClaudeStorageService {
     // (some active sessions are tens of MB), and gets us everything
     // the sidebar needs:
     //
-    //   - Head (first N lines via URL.lines): first user message
+    //   - Head (first N lines): first user message
     //     (L2-3), optional ai-title (L6-7), cwd (any record).
-    //   - Tail (final ~32KB via FileHandle): the most recent
+    //   - Tail (final ~32KB): the most recent
     //     `custom-title` record in the common case — while a session
     //     is running, Claude re-affirms the custom title roughly once
     //     per assistant turn, so the newest record rides near EOF.
@@ -369,8 +367,8 @@ actor ClaudeStorageService {
     // works; custom-title beats ai-title beats the first-prompt
     // fallback.
     //
-    // `nonisolated` because no actor state is read; `async throws`
-    // because URL.lines is an AsyncLineSequence.
+    // `nonisolated` and `async` so that it runs off the actor: loading a
+    // transcript to speak from needn't wait for the sidebar.
     private static let summaryHeadLineLimit = 20
     private static let summaryTailMaxBytes = 32 * 1024
 
@@ -379,12 +377,6 @@ actor ClaudeStorageService {
         metadata: ProjectMetadataIndex,
         deepScannedCustomTitle: String?
     ) async throws -> SessionSummary? {
-        var headLines: [String] = []
-        for try await line in candidate.url.lines {
-            headLines.append(line)
-            if headLines.count >= summaryHeadLineLimit { break }
-        }
-
         // Widen the tail until it holds at least one visible message or
         // covers the whole file. A fixed tail is not enough for
         // lastActivityAt: a single multi-MB tool-result line can fill
@@ -396,22 +388,19 @@ actor ClaudeStorageService {
         // common case cheap; widened reads happen only on a summarize
         // cache miss, and the exponential retry totals at most 2x the
         // final window.
-        let fileSize = (try? candidate.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         var tailBytes = summaryTailMaxBytes
-        var tailLines: [String]
-        while true {
-            tailLines = try await readTailLines(of: candidate.url, fromBackBytes: tailBytes)
-            if tailBytes >= fileSize
-                || ClaudeTranscriptParser.containsVisibleMessage(tailLines.joined(separator: "\n")) {
-                break
-            }
+        var tail = try TranscriptTailReader.readTrailingWindow(url: candidate.url, windowSize: tailBytes)
+        while !tail.coversWholeFile,
+              !ClaudeTranscriptParser.containsVisibleMessage(String(decoding: tail.data, as: UTF8.self)) {
             tailBytes *= 2
+            tail = try TranscriptTailReader.readTrailingWindow(url: candidate.url, windowSize: tailBytes)
         }
         if tailBytes != summaryTailMaxBytes {
             PerfLog.mark("Storage.summarize widenedTailTo=\(tailBytes)")
         }
 
-        let combined = (headLines + tailLines).joined(separator: "\n")
+        let head = try TranscriptTailReader.readLeadingLines(url: candidate.url, count: summaryHeadLineLimit)
+        let combined = String(decoding: head + Data("\n".utf8) + tail.data, as: UTF8.self)
         return ClaudeTranscriptParser.summarizeTranscript(
             combined,
             fileURL: candidate.url,
@@ -419,34 +408,6 @@ actor ClaudeStorageService {
             projectMetadataIndex: metadata,
             deepScannedCustomTitle: deepScannedCustomTitle
         )
-    }
-
-    // Read all complete lines from the final `fromBackBytes` of the
-    // file. There's no "tail-by-lines" API in Foundation directly,
-    // but FileHandle.bytes.lines is an AsyncLineSequence that
-    // respects the current file pointer — seek to a near-end offset
-    // first, then iterate. Foundation handles UTF-8 decoding and
-    // line-splitting; we only have to drop the partial first line
-    // when we've seeked into the middle of one.
-    private nonisolated static func readTailLines(of url: URL, fromBackBytes: Int) async throws -> [String] {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        let endOffset = try handle.seekToEnd()
-        guard endOffset > 0 else { return [] }
-        let chunkSize = min(UInt64(fromBackBytes), endOffset)
-        let startOffset = endOffset - chunkSize
-        try handle.seek(toOffset: startOffset)
-
-        var lines: [String] = []
-        var droppedPartialPrefix = (startOffset == 0)  // only drop the leading partial line when we seeked into the middle of one
-        for try await line in handle.bytes.lines {
-            if !droppedPartialPrefix {
-                droppedPartialPrefix = true
-                continue
-            }
-            lines.append(line)
-        }
-        return lines
     }
 
     func loadTranscript(

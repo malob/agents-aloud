@@ -495,7 +495,10 @@ Sources/
   deep-scanned custom-title → window-parsed custom-title (fallback
   only; the head+tail window is non-contiguous, no ordering rule is
   sound there) → ai-title (FIRST-wins in-window, deliberately) →
-  metadata → first prompt. Don't trust ai-title OR custom-title
+  metadata → first message the user typed, by the transcript's own rules →
+  "Session in <project>". Text that only looks like a prompt (an agent's
+  brief, a task notice, raw command tags) must not get in: titles are spoken
+  as "From …". Don't trust ai-title OR custom-title
   recency. A failed scan pass throws, keeps its checkpoint, and
   skips the summary cache so the next refresh retries. If per-record
   intent is ever needed authoritatively, the desktop app's private
@@ -545,6 +548,11 @@ Sources/
     `send_message_to_user_async` / `request_user_input_async` exists only as an
     `item_completed` event with a `delivery`, and is read from there.
   - Every rule is decided from records already on disk, so none delays speech.
+
+- **Split transcripts on `\n` and nothing else.** JSON allows U+2028, U+2029
+  and U+0085 unescaped inside strings, and Swift's `isNewline`,
+  `URL.lines` and `FileHandle.bytes.lines` all break there, which cuts the
+  record in two and loses it.
 
 - **A Claude `user` record is the user's only when `origin.kind` is `human`.**
   Background-task notices, messages from other sessions, a side session's

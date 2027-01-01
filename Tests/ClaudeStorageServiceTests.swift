@@ -776,6 +776,33 @@ struct ClaudeStorageServiceTests {
     // CURRENT rename, so renaming A → B → back to A must show A. The
     // ai-title record marks the file old-format, where last-wins (not
     // first-occurrence) is the sound rule.
+    // JSON allows these characters unescaped inside a string, where they don't
+    // end the record.
+    @Test(arguments: ["\u{2028}", "\u{2029}", "\u{85}"])
+    func sidebarReadsRecordsContainingUnicodeLineSeparators(separator: String) async throws {
+        let projectsRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: projectsRoot) }
+        // Long enough for the newest message to be found from the end of the
+        // file, not among the opening lines.
+        let filler = (0..<400).map { _ in #"{"type":"mode","sessionId":"session-1"}"# + "\n" }.joined()
+        try (#"{"type":"user","origin":{"kind":"human"},"uuid":"u1","timestamp":"2026-12-31T20:00:00Z","sessionId":"session-1","cwd":"/tmp/demo","message":{"role":"user","content":"First\#(separator)prompt"}}"# + "\n"
+            + filler
+            + #"{"type":"assistant","uuid":"a1","timestamp":"2026-12-31T20:05:00Z","sessionId":"session-1","message":{"role":"assistant","content":[{"type":"text","text":"Newest\#(separator)reply"}]}}"# + "\n"
+        ).write(
+            to: projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let session = try #require(try await ClaudeStorageService(projectsRoot: projectsRoot).loadSessions().first)
+        #expect(session.firstPrompt == "First\(separator)prompt")
+        #expect(session.summary == "First\(separator)prompt")
+        #expect(session.lastActivityAt == ISO8601DateFormatter().date(from: "2026-12-31T20:05:00Z"))
+    }
+
     @Test
     func sidebarTitleOldFormatRenameCycleShowsTheRevertedName() async throws {
         let fileManager = FileManager.default
