@@ -35,9 +35,10 @@ every message off the screen.
 - **Manual playback and a real queue.** Click **Speak** on any message to hear
   it, or hold **Option** (or right-click → **Speak from Here**) to queue that
   message and everything after it. It all flows through one ordered queue where
-  your manual picks take priority over auto-read arrivals. Pause, resume, skip,
-  and stop from the toolbar, the Playback menu, the space bar, or your Mac's
-  media keys and Now Playing (Control Center, AirPods).
+  your manual picks take priority over auto-read arrivals. Pause, resume, jump
+  back or forward, skip, and stop from the toolbar, the Playback menu, the
+  space bar and arrow keys, or your Mac's media keys and Now Playing (Control
+  Center, AirPods).
 
 - **Two voices.** The built-in macOS `say` voice, or ElevenLabs streaming with
   your own API key and a voice picker. The system voice uses whatever you've

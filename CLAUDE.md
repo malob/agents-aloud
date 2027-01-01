@@ -669,14 +669,24 @@ Sources/
 
 - **Time to first word is the metric to protect**, with voice quality as the
   bar it has to clear (Malo, 2026-12-31). Measure it before and after any
-  change to the speech path. `SystemVoiceRenderer` logs it for every message.
-  Most of the wait is the rewriter (2.5-4.5 s), not the voice (~0.55 s).
+  change to the speech path. `SystemVoiceRenderer` logs it for every message,
+  though only up to the audio being ready. Most of the wait is the rewriter
+  (2.5-4.5 s), not the voice. Two things keep the voice's share down, and both
+  are needed to beat plain `say` (0.37 s against 0.47 s on the built-in
+  speakers, 0.48 s against 0.60 s on AirPods, 2026-12-31):
+  - A `say` is started as soon as a message is queued and waits for its text
+    (`SpeechBackendDriver.prepare`). It exits if unused for two minutes.
+  - Silence plays from the start of an utterance until its audio arrives, so
+    the output device is already running (`OutputWarmUp`). One is shared by all
+    players: giving each its own made their audio calls queue up behind each
+    other and stalled the main thread in the test suite. It stops when speech
+    starts or is paused, since a running device keeps the Mac awake.
 
 - **`say` renders to a file; the app plays it.** `say` is the only way to use
   the user's Siri voice, but it can't pause: the old SIGSTOP of the process
   mid-sound was the app's most annoying bug. Load-bearing details:
-  - The WAV is read while it grows. First audio comes after ~0.55 s whatever
-    the length, the same as letting `say` play it (0.58 s), and rendering runs
+  - The WAV is read while it grows. First audio comes after ~0.55 s from a cold
+    start whatever the length (~0.35 s from a waiting `say`), and rendering runs
     5-8x faster than playback. Waiting for the whole file would take 12 s on a
     long message, so don't.
   - The file's name is deleted as soon as it is open. `say` keeps writing to the
@@ -685,6 +695,15 @@ Sources/
   - Only WAV on macOS 27 was checked. If a future `say` stops writing
     progressively, long messages will start late and the log will show it.
   See: [SystemVoiceRenderer.swift](Sources/Services/SystemVoiceRenderer.swift)
+
+- **Back and forward move within a message; Next moves between messages.**
+  The length is `AppModel.jumpSeconds` (5 by default) and counts listening
+  time, so at double speed 5 seconds covers 10 seconds of audio. Past the end
+  moves on to the next message, or while paused waits at the end for resume.
+  Ahead of audio that isn't made yet, playback waits for it. Headphone skip
+  still means Next. `StreamingAudioPlayer.movePlayback` stops the clock at the
+  target, then enqueues, then starts it: enqueueing first makes AVFoundation
+  ignore a move backward, and moving a running clock clips the landing.
 
 - **ElevenLabs output format is `pcm_48000` — and the tier gating is
   weirder than it looks.** Verified empirically against the live API
