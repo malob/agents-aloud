@@ -26,7 +26,7 @@ struct MessageRewriter: SpeechTextProcessor {
 
     func rewrite(text: String) async -> SpeechRewrite {
         guard let rewriter, text.trimmedNonEmpty != nil else {
-            return SpeechRewrite(text: SpokenText.fromMarkdown(text))
+            return SpeechRewrite(text: Self.tidied(text))
         }
         let parts = Self.parts(of: text)
         var rewrites = [SpeechRewrite?](repeating: nil, count: parts.count)
@@ -52,14 +52,20 @@ struct MessageRewriter: SpeechTextProcessor {
     private static func rewrite(_ part: String, with rewriter: any SpeechTextProcessor) async -> SpeechRewrite {
         let rewrite = await rewriter.rewrite(text: SpeechRewriterInstructions.markedOff(part))
         if let failure = rewrite.failure {
-            return SpeechRewrite(text: SpokenText.fromMarkdown(part), failure: failure)
+            return SpeechRewrite(text: tidied(part), failure: failure)
         }
         let spoken = SpokenText.tidied(rewrite.text)
         guard isPlausible(spoken, for: part) else {
             logger.error("Rewrite not used: \(part.count, privacy: .public) characters became \(spoken.count, privacy: .public)")
-            return SpeechRewrite(text: SpokenText.fromMarkdown(part))
+            return SpeechRewrite(text: tidied(part))
         }
         return SpeechRewrite(text: spoken)
+    }
+
+    // A message that is all symbols has nothing left to say, which would look
+    // like a voice that failed.
+    private static func tidied(_ text: String) -> String {
+        SpokenText.fromMarkdown(text).trimmedNonEmpty ?? text
     }
 
     // Over 791 good rewrites by nine models, the length stayed between 0.64 and

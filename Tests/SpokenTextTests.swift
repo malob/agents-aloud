@@ -34,6 +34,7 @@ struct SpokenTextTests {
         ("# Benchmark comparison\n\nThe Small model is fast.", "Benchmark comparison\n\nThe Small model is fast."),
         ("> Hi Sam — Tuesday works.\n> Please reply.", "Hi Sam — Tuesday works.\nPlease reply."),
         ("- The loader falls back.\n- Two tests.", "The loader falls back.\nTwo tests."),
+        ("GitHub runs JavaScript for McDonald.", "GitHub runs JavaScript for McDonald."),
         ("Update the QueueMode enum in AppConfig.", "Update the Queue Mode enum in App Config."),
         ("The node_modules folder is *smaller*.", "The node modules folder is smaller."),
         ("<reply>\nHello.\n</reply>", "Hello."),

@@ -121,6 +121,8 @@ struct MessageRewriterTests {
 
     @Test
     func withoutARewriterTheMessageIsTidied() async {
-        #expect(await MessageRewriter(rewriter: nil).rewrite(text: "**Done.** See `max_count`.") == SpeechRewrite(text: "Done. See max count."))
+        let tidier = MessageRewriter(rewriter: nil)
+        #expect(await tidier.rewrite(text: "**Done.** See `max_count`.") == SpeechRewrite(text: "Done. See max count."))
+        #expect(await tidier.rewrite(text: "---") == SpeechRewrite(text: "---"))
     }
 }

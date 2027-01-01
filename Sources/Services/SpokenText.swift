@@ -84,8 +84,15 @@ enum SpokenText {
         return text
     }
 
+    // Names a speech engine knows, and says worse in two pieces.
+    private static let wholeNames: Set<String> = [
+        "GitHub", "GitLab", "JavaScript", "TypeScript", "CoffeeScript", "PostgreSQL", "YouTube", "LinkedIn", "WhatsApp",
+        "TikTok", "PayPal", "PowerPoint", "OneDrive", "MacBook", "iPhone", "iPhones", "iCloud", "AirPods", "HomePod",
+        "WordPress", "DeepMind", "OpenAI", "ChatGPT",
+    ]
+
     private static func splitAtCapitals(_ word: String) -> String {
-        guard word.contains(#/[a-z0-9][A-Z]/#) else { return word }
+        guard word.contains(#/[a-z0-9][A-Z]/#), !wholeNames.contains(word), !word.hasPrefix("Mc") else { return word }
         let split = word
             .replacing(#/([a-z0-9])([A-Z])/#) { "\($0.1) \($0.2)" }
             .replacing(#/([A-Z])([A-Z][a-z])/#) { "\($0.1) \($0.2)" }
