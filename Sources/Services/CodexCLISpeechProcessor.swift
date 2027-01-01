@@ -34,9 +34,9 @@ import Darwin
 // - `--color never`: no ANSI escapes in any captured output.
 // - `--json`: parse the JSONL lifecycle and return the completed agent
 //   message after successful `turn.completed`, before process teardown.
-// - `--output-last-message <tempfile>`: retain a final-output fallback
-//   for a successful process exit without a usable JSON terminal event,
-//   and the original output-file path for benchmark comparison.
+// - `--output-last-message <tempfile>`: only in the benchmark's output-file
+//   mode. The shipping path never puts message text on disk, where a crash
+//   would leave it.
 //
 // - `--effort`: the model-supported reasoning rung. The app exposes low
 //   through xhigh; exact upper bounds vary by model.
@@ -84,7 +84,6 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         enum CompletionSource: String, Sendable {
             case outputFileAfterExit
             case jsonTerminalEvent
-            case outputFileFallback
         }
 
         let completionSource: CompletionSource
@@ -109,28 +108,11 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         var failure: String?
     }
 
-    // Same cancellation-flag rationale as ClaudeCLISpeechProcessor.
-    // See that file's ProcessBox doc-comment for why both pre-launch
-    // and post-launch checks are needed.
-    private final class ProcessBox: @unchecked Sendable {
-        let process = Process()
-        private let cancelledFlag = Mutex(false)
-
-        var isCancelled: Bool {
-            cancelledFlag.withLock { $0 }
-        }
-
-        func terminate() {
-            cancelledFlag.withLock { $0 = true }
-            ChildProcess.terminateThenKill(process)
-        }
-    }
-
     private final class ProcessResources: @unchecked Sendable {
         let process: Process
         let stdoutPipe: Pipe
         let jsonStream: CodexExecJSONStream?
-        let outputFileURL: URL
+        let outputFileURL: URL?
         let modelInstructionsFileURL: URL?
         private let stdoutReadLock = NSLock()
         private let readersFinished = Mutex(false)
@@ -139,7 +121,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             process: Process,
             stdoutPipe: Pipe,
             jsonStream: CodexExecJSONStream?,
-            outputFileURL: URL,
+            outputFileURL: URL?,
             modelInstructionsFileURL: URL?
         ) {
             self.process = process
@@ -179,9 +161,8 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         }
 
         func cleanupTemporaryFiles() {
-            try? FileManager.default.removeItem(at: outputFileURL)
-            if let modelInstructionsFileURL {
-                try? FileManager.default.removeItem(at: modelInstructionsFileURL)
+            for url in [outputFileURL, modelInstructionsFileURL].compactMap(\.self) {
+                try? FileManager.default.removeItem(at: url)
             }
         }
 
@@ -380,9 +361,9 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         input: String,
         callStartUptimeNanoseconds: UInt64
     ) async -> SubprocessResult {
-        let processBox = ProcessBox()
+        let processBox = RewriterCLI.ProcessBox()
         let timeLimit = timeLimit ?? RewriterCLI.timeLimit(characterCount: input.count, effort: effort)
-        let outputFileURL = Self.makeOutputFileURL()
+        let outputFileURL = executionMode == .outputFileAfterExit ? Self.makeOutputFileURL() : nil
         let modelInstructionsFileURL: URL?
 
         switch instructionDelivery {
@@ -432,7 +413,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     }
 
     private static func runSubprocessBody(
-        processBox: ProcessBox,
+        processBox: RewriterCLI.ProcessBox,
         binaryURL: URL,
         input: String,
         model: String,
@@ -444,7 +425,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         executionMode: ExecutionMode,
         timeLimit: TimeInterval,
         modelInstructionsFileURL: URL?,
-        outputFileURL: URL,
+        outputFileURL: URL?,
         callStartUptimeNanoseconds: UInt64
     ) async -> SubprocessResult {
         let process = processBox.process
@@ -462,7 +443,6 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             "--ignore-user-config",
             "--ignore-rules",
             "--sandbox", "read-only",
-            "--output-last-message", outputFileURL.path,
             "--effort", effort,
             "--verbosity", verbosity,
             "--reasoning-summary", "none",
@@ -473,8 +453,10 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             "--no-subagents",
         ]
         arguments += disabledFeatures.flatMap { ["--disable", $0] }
-        if executionMode != .outputFileAfterExit {
-            arguments.insert("--json", at: 1)
+        if let outputFileURL {
+            arguments += ["--output-last-message", outputFileURL.path]
+        } else {
+            arguments.append("--json")
         }
         if useFastTier {
             arguments.append(contentsOf: ["--service-tier", "fast"])
@@ -521,12 +503,6 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             modelInstructionsFileURL: modelInstructionsFileURL
         )
         resources.attachReaders()
-        // Install before launch. A configuration error can make Codex exit
-        // before stdin is written; setting this later would leave the JSON
-        // waiter asleep until its full timeout when no terminal event exists.
-        process.terminationHandler = { _ in
-            jsonStream.signalProcessExit()
-        }
 
         if processBox.isCancelled {
             resources.detachReadersAndCleanup()
@@ -535,7 +511,9 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
 
         let launchUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
         do {
-            try process.run()
+            // A configuration error can make Codex exit before stdin is written.
+            // Without `onExit` the JSON waiter would then sleep until the limit.
+            try ChildProcess.launch(process) { jsonStream.signalProcessExit() }
         } catch {
             resources.detachReadersAndCleanup()
             return SubprocessResult(.launch, "Codex couldn't be started.")
@@ -587,7 +565,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     }
 
     private static func finishOutputFileRun(
-        processBox: ProcessBox,
+        processBox: RewriterCLI.ProcessBox,
         resources: ProcessResources,
         timeLimit: TimeInterval,
         launchUptimeNanoseconds: UInt64,
@@ -613,7 +591,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
 
         if processBox.isCancelled { return .cancelled }
         guard process.terminationStatus == 0,
-              let output = readOutputFile(resources.outputFileURL) else {
+              let output = resources.outputFileURL.flatMap(readOutputFile) else {
             return didTimeOut.withLock { $0 } ? .tookTooLong : .exitedEarly(process.terminationStatus)
         }
 
@@ -651,7 +629,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
     }
 
     private static func finishJSONRun(
-        processBox: ProcessBox,
+        processBox: RewriterCLI.ProcessBox,
         resources: ProcessResources,
         jsonStream: CodexExecJSONStream,
         timeLimit: TimeInterval,
@@ -720,7 +698,6 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         if resources.process.isRunning {
             resources.process.waitUntilExit()
         }
-        resources.process.terminationHandler = nil
         let exitUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
         resources.finishReadingAfterExit()
         defer { resources.cleanupTemporaryFiles() }
@@ -760,22 +737,9 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             )
         }
 
-        if waitResult != .timedOut,
-           resources.process.terminationStatus == 0,
-           let output = readOutputFile(resources.outputFileURL) {
-            return SubprocessResult(
-                output: output,
-                metrics: makeJSONMetrics(
-                    snapshot: snapshot,
-                    launchUptimeNanoseconds: launchUptimeNanoseconds,
-                    callStartUptimeNanoseconds: callStartUptimeNanoseconds,
-                    processExitUptimeNanoseconds: exitUptimeNanoseconds,
-                    returnUptimeNanoseconds: returnUptimeNanoseconds,
-                    completionSource: .outputFileFallback
-                )
-            )
+        if waitResult != .timedOut, resources.process.terminationStatus == 0 {
+            return SubprocessResult(.output, "Codex’s reply couldn’t be read.")
         }
-
         return waitResult == .timedOut ? .tookTooLong : .exitedEarly(resources.process.terminationStatus)
     }
 

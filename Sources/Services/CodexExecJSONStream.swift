@@ -124,9 +124,9 @@ final class CodexExecJSONStream: @unchecked Sendable {
             let usage = Self.tokenUsage(from: event["usage"] as? [String: Any])
             guard state.terminal == nil else { return false }
             state.turnCompletedUptimeNanoseconds = now
-            // A malformed stream or missing agent item cannot be
-            // trusted for early completion. Keep draining until
-            // process exit and let --output-last-message recover.
+            // With a line unreadable or the agent item missing, the text
+            // at hand may not be the answer. Leave the turn without one, and
+            // the source text gets spoken.
             guard state.streamIsValid,
                   let message = state.latestAgentMessage else { return false }
             state.terminal = .completed(message: message, usage: usage)

@@ -42,7 +42,7 @@ Sources/
 │   ├── CodexExecJSONStream       incremental JSONL parser; completed turn before process exit
 │   ├── CodexAppServerSpeechProcessor parked persistent-process prototype; not wired into AppModel
 │   ├── CodexLeanModelCatalog     prototype-only tool metadata isolation
-│   ├── ChildProcessSupport       shared SIGPIPE / kill / pipe-draining rules for say, claude, codex
+│   ├── ChildProcessSupport       shared SIGPIPE / kill / pipe-draining rules for say, claude, codex; OrphanGuard
 │   └── NowPlayingCoordinator     MPNowPlayingInfoCenter + media-key bridge
 ├── Stores/
 │   └── AppModel          @MainActor @Observable; top-level coordinator
@@ -69,6 +69,7 @@ Sources/
   flatten the limit; long messages need most of it. The shipping processor keeps the speech rubric in the prompt
   argument and returns the completed agent message only after successful
   `turn.completed`, while a bounded background reaper owns process teardown.
+  Message text never goes to disk, where a crash would leave it.
   The 2026-08-25 fixture run measured roughly 0.5 seconds saved in that teardown
   tail. Replacement instructions and the persistent App Server prototype remain
   eval-only choices: much smaller input, but no demonstrated completion-latency
@@ -166,6 +167,10 @@ Sources/
   either can quote a conversation and the system log isn't private. Each rewrite
   logs one line with a category, exit status and sizes (`RewriterCLI.log`).
   The CLI's own words go in the on-screen notice only.
+
+- **Start children that do slow work with `ChildProcess.launch`.** A quit
+  handler can't run in a crash or a `kill`, so `OrphanGuard` is a small shell at
+  the other end of a pipe that stops them when the pipe closes.
 
 - **Claude rewrites launch with `--safe-mode`.** It keeps the user's CLAUDE.md,
   hooks and plugins out of the prompt and is the leanest mode that still uses

@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import Synchronization
 
 // What the two command-line rewriters share.
 enum RewriterCLI {
@@ -23,6 +24,26 @@ enum RewriterCLI {
         let reason: String
 
         static let cancelled = Failure(category: .cancelled, reason: "Cancelled.")
+    }
+
+    // The child, shared by the worker that waits for it and the cancellation
+    // handler that stops it. `Process` methods are thread-safe per Apple's docs.
+    //
+    // The flag covers the gap before launch: stopping a child that isn't
+    // running yet does nothing, and the worker would then start it anyway. So
+    // the worker checks the flag right before and right after launching.
+    final class ProcessBox: @unchecked Sendable {
+        let process = Process()
+        private let cancelledFlag = Mutex(false)
+
+        var isCancelled: Bool {
+            cancelledFlag.withLock { $0 }
+        }
+
+        func terminate() {
+            cancelledFlag.withLock { $0 = true }
+            ChildProcess.terminateThenKill(process)
+        }
     }
 
     // One line per rewrite. None for a cancelled one: nothing went wrong.

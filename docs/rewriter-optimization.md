@@ -40,11 +40,13 @@ production wiring. This document is the starting point if the work resumes.
   by name (checked against codex-cli 0.180.0 on 2026-12-31 by pointing it at a
   local fake provider and listing what it offered). Startup didn't get slower:
   the median of six runs to the first request went from about 340 ms to 300 ms.
-- A background reaper owns the remaining process lifetime and temp-file
-  cleanup. Cancellation, timeout, malformed output, and failed turns retain
-  the existing source-text fallback contract. The output file is retained as
-  a fallback after a successful exit without usable JSON completion, not as a
-  way to accept an explicitly failed turn.
+- A background reaper owns the remaining process lifetime. Cancellation,
+  timeout, malformed output, and failed turns all speak the source text. The
+  shipping path writes no message text to disk: `--output-last-message` is left
+  to the benchmark's output-file mode, because a quit or crash mid-rewrite left
+  that file behind.
+- Children stop when the app goes away, including in a crash (`OrphanGuard`).
+  Measured without it, both CLIs ran on until the model answered.
 - TTS starts only after a complete rewrite. JSON transport does not mean
   progressive TTS.
 

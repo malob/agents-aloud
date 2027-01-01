@@ -76,38 +76,6 @@ import Synchronization
 final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     private static let logger = Logger(subsystem: "me.malob.agentsaloud", category: "ClaudeCLISpeechProcessor")
 
-    // Holds a Process instance accessible from both the detached worker
-    // Task (which blocks on waitUntilExit) and the cancellation handler
-    // (which terminates the subprocess when the outer Task is
-    // cancelled). Process instance methods are thread-safe per Apple's
-    // docs; @unchecked Sendable is correct here.
-    //
-    // Also holds a Mutex-backed cancelled flag. Without it there's a
-    // race window: if cancellation lands AFTER the worker task is
-    // created but BEFORE it calls process.run(), then terminate() is
-    // a no-op (process isn't running yet) and the launcher then
-    // happily starts `claude`. The flag closes this by letting the
-    // launcher bail out pre-launch if cancelled, and SIGTERMing
-    // post-launch if cancellation raced past the pre-check.
-    private final class ProcessBox: @unchecked Sendable {
-        let process = Process()
-        private let cancelledFlag = Mutex(false)
-
-        var isCancelled: Bool {
-            cancelledFlag.withLock { $0 }
-        }
-
-        func terminate() {
-            cancelledFlag.withLock { $0 = true }
-            // The flag write above happens-before any read inside the
-            // worker task via the Mutex memory barrier. A concurrent
-            // launcher that has already entered process.run() gets
-            // SIGTERM'd here; one that hasn't yet started will see the
-            // flag on its pre-launch check and skip.
-            ChildProcess.terminateThenKill(process)
-        }
-    }
-
     // Keep rewrites bounded. Very long messages risk the CLI hanging
     // on a model response that exceeds reasonable latency; passthrough
     // is a better UX than making the user wait past the timeout on an
@@ -201,7 +169,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     // the cancellation handler. Without this the `claude` subprocess
     // runs to completion or its time limit regardless of user intent.
     private func runSubprocess(binaryURL: URL, input: String) async -> Result<String, RewriterCLI.Failure> {
-        let processBox = ProcessBox()
+        let processBox = RewriterCLI.ProcessBox()
         let timeLimit = timeLimit ?? RewriterCLI.timeLimit(characterCount: input.count, effort: effort)
 
         return await withTaskCancellationHandler {
@@ -227,7 +195,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     // readable. All state (pipes, buffers, timeout) is local to this
     // call — only the process reference is shared via the box.
     private static func runSubprocessBody(
-        processBox: ProcessBox,
+        processBox: RewriterCLI.ProcessBox,
         binaryURL: URL,
         input: String,
         model: String,
@@ -288,7 +256,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         }
 
         do {
-            try process.run()
+            try ChildProcess.launch(process)
         } catch {
             standardOutput.stop()
             return failed(.launch, "Claude couldn't be started.")
