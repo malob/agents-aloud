@@ -231,6 +231,7 @@ private struct RewriterSettingsTab: View {
     @Bindable var model: AppModel
     // Nil until the search is done, which can take a moment the first time.
     @State private var isCommandMissing: Bool?
+    @State private var isEditingInstructions = false
 
     var body: some View {
         Form {
@@ -262,9 +263,23 @@ private struct RewriterSettingsTab: View {
             if model.speechTextOptimizationMode == .codexCLI {
                 codexCLISection
             }
+
+            if model.speechTextOptimizationMode != .off {
+                Section {
+                    LabeledContent("Instructions") {
+                        HStack {
+                            Text(model.customRewriterInstructions == nil ? "Default" : "Customized")
+                            Button("Edit…") { isEditingInstructions = true }
+                        }
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .frame(width: 520, height: tabHeight)
+        .sheet(isPresented: $isEditingInstructions) {
+            RewriterInstructionsEditor(model: model)
+        }
         .task(id: model.speechTextOptimizationMode) {
             isCommandMissing = nil
             guard let command = model.speechTextOptimizationMode.command else { return }
@@ -275,8 +290,8 @@ private struct RewriterSettingsTab: View {
     private var tabHeight: CGFloat {
         switch model.speechTextOptimizationMode {
         case .off: return 240
-        case .claudeCLI: return 460
-        case .codexCLI: return 640
+        case .claudeCLI: return 530
+        case .codexCLI: return 710
         }
     }
 
@@ -350,6 +365,53 @@ private struct RewriterSettingsTab: View {
         guard isCommandMissing == true, let command = model.speechTextOptimizationMode.command else { return nil }
         let website = command == "claude" ? "claude.ai/code" : "developers.openai.com/codex"
         return "The \(command) command wasn’t found in the usual places or on your login shell’s PATH. Install it from \(website), or reopen Agents Aloud if you just changed your PATH. Until then, messages are spoken as written."
+    }
+}
+
+private struct RewriterInstructionsEditor: View {
+    let model: AppModel
+    @State private var text: String
+    @Environment(\.dismiss) private var dismiss
+
+    init(model: AppModel) {
+        self.model = model
+        _text = State(initialValue: model.rewriterInstructions)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Rewriter Instructions")
+                .font(.headline)
+
+            Text("What the model is told to do with each message. Used for both Claude and Codex. Agents Aloud always adds a part of its own that marks where the message starts and ends.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            TextEditor(text: $text)
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .background(.background.secondary, in: .rect(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.separator) }
+                .accessibilityLabel("Instructions")
+
+            HStack {
+                Button("Restore Default") { text = SpeechRewriterInstructions.defaultText }
+                    .disabled(text == SpeechRewriterInstructions.defaultText)
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    model.rewriterInstructions = text
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(text.trimmedNonEmpty == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 620, height: 560)
     }
 }
 
