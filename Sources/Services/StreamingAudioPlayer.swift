@@ -152,6 +152,7 @@ final class StreamingAudioPlayer {
     enum PlayerError: LocalizedError, Equatable {
         case unsupportedFormat(sampleRate: Double)
         case rendererFailed
+        case noAudio
 
         var errorDescription: String? {
             switch self {
@@ -159,6 +160,8 @@ final class StreamingAudioPlayer {
                 return "Unsupported audio format (sample rate \(sampleRate))."
             case .rendererFailed:
                 return "Audio renderer failed."
+            case .noAudio:
+                return "No audio was produced."
             }
         }
     }
@@ -179,8 +182,9 @@ final class StreamingAudioPlayer {
         rendererStatusObservation = renderer.observe(\.status, options: [.new]) { [weak self] renderer, _ in
             guard renderer.status == .failed else { return }
             let error = renderer.error
+            let failedRendererID = ObjectIdentifier(renderer)
             Task { @MainActor [weak self] in
-                self?.handleRendererFailure(error)
+                self?.handleRendererFailure(error, failedRendererID: failedRendererID)
             }
         }
     }
@@ -220,8 +224,9 @@ final class StreamingAudioPlayer {
             // itself isn't) so recovery can confirm the flush was for
             // the renderer we're actively using.
             let flushedID = (note.object as? AVSampleBufferAudioRenderer).map(ObjectIdentifier.init)
+            let flushTime = (note.userInfo?["AVSampleBufferAudioRendererFlushTimeKey"] as? NSValue)?.timeValue
             MainActor.assumeIsolated {
-                self?.handleAutomaticFlush(flushedRendererID: flushedID)
+                self?.handleAutomaticFlush(flushedRendererID: flushedID, flushTime: flushTime)
             }
         }
         let workspace = NSWorkspace.shared.notificationCenter
@@ -306,6 +311,8 @@ final class StreamingAudioPlayer {
             // anything to play.
             maybeStartClock(session)
         }
+        // The end may have come while paused, when it is left for now.
+        finishIfAtEnd(sessionID: session.id)
     }
 
     // Moves by this many seconds of listening time, backward if negative.
@@ -409,7 +416,8 @@ final class StreamingAudioPlayer {
             presentationSamples: session.receivedSamples,
             sampleRate: session.sampleRate
         ) else {
-            logger.error("Dropping audio chunk: CMSampleBuffer creation failed")
+            logger.error("CMSampleBuffer creation failed")
+            reportError(PlayerError.rendererFailed, sessionID: sessionID)
             return
         }
 
@@ -451,8 +459,9 @@ final class StreamingAudioPlayer {
         session.streamEnded = true
 
         guard session.receivedSamples > 0 else {
-            // Stream produced no audio at all — finish immediately.
-            finishAndCallback()
+            // Passing for a finished message, this would let a broken voice
+            // use up the whole queue without a sound.
+            reportError(PlayerError.noAudio, sessionID: sessionID)
             return
         }
 
@@ -460,10 +469,6 @@ final class StreamingAudioPlayer {
             // The jump went past the end after all.
             jumpToEnd(of: session)
             guard state.session === session else { return }
-        } else if session.clockStarted,
-                  synchronizer.currentTime() >= session.time(at: session.receivedSamples) {
-            finishAndCallback()
-            return
         }
 
         armEndBoundaryObserver(session: session)
@@ -483,17 +488,13 @@ final class StreamingAudioPlayer {
             queue: .main
         ) { [weak self] in
             Task { @MainActor [weak self] in
-                self?.boundaryReached(sessionID: id)
+                self?.finishIfAtEnd(sessionID: id)
             }
         }
 
-        // A boundary already in the past never fires; boundaryReached is
-        // idempotent via the session-identity guard, so calling it
-        // directly here covers the clock-already-past-end case.
-        if session.clockStarted, synchronizer.currentTime() >= end {
-            boundaryReached(sessionID: id)
-            return
-        }
+        // A boundary already in the past never fires.
+        finishIfAtEnd(sessionID: id)
+        guard state.session === session else { return }
 
         // AVFoundation occasionally never delivers a boundary that falls
         // just after the observer is installed, and a missed finish leaves
@@ -504,14 +505,8 @@ final class StreamingAudioPlayer {
         session.endWatchdog = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
-                guard !Task.isCancelled,
-                      let self,
-                      let current = self.state.session,
-                      current.id == id else { return }
-                if current.clockStarted, self.synchronizer.currentTime() >= end {
-                    self.boundaryReached(sessionID: id)
-                    return
-                }
+                guard !Task.isCancelled, let self, self.state.session?.id == id else { return }
+                self.finishIfAtEnd(sessionID: id)
             }
         }
     }
@@ -523,12 +518,18 @@ final class StreamingAudioPlayer {
     // nothing. Recover by rebuilding the pipeline, replaying the
     // utterance's retained PCM, and restoring the clock to the position
     // playback had reached — so resume continues instead of going silent.
-    private func handleAutomaticFlush(flushedRendererID: ObjectIdentifier?) {
+    private func handleAutomaticFlush(flushedRendererID: ObjectIdentifier?, flushTime: CMTime?) {
         guard let flushedRendererID, flushedRendererID == ObjectIdentifier(renderer) else { return }
         guard let session = state.session else { return }
 
         let wasPlaying = isPlaying
-        let resumeSample = session.clockStarted ? position(in: session) : 0
+        var resumeSample = session.clockStarted ? position(in: session) : 0
+        // The clock ran on after the sound stopped, for longer when the main
+        // thread was busy. Going by it would skip those words.
+        if let flushTime, flushTime.isNumeric, session.awaitedSample == nil {
+            let flushedSample = CMTimeConvertScale(flushTime, timescale: CMTimeScale(session.sampleRate), method: .default).value
+            resumeSample = min(resumeSample, max(0, flushedSample))
+        }
         logger.warning("Recovering from automatic flush: replaying \(session.rawChunks.count, privacy: .public) chunks at sample \(resumeSample, privacy: .public) (wasPlaying=\(wasPlaying, privacy: .public))")
 
         // Observers must be removed from the synchronizer that issued them,
@@ -555,8 +556,13 @@ final class StreamingAudioPlayer {
         }
     }
 
-    private func boundaryReached(sessionID: Int) {
-        guard let session = state.session, session.id == sessionID else { return }
+    // By the time news of the end arrives the user may have paused or jumped
+    // back. Finishing then would start the next message in their place, so
+    // while paused it is resuming that finishes.
+    private func finishIfAtEnd(sessionID: Int) {
+        guard case let .playing(session) = state, session.id == sessionID,
+              session.streamEnded, session.clockStarted, session.awaitedSample == nil,
+              synchronizer.currentTime() >= session.time(at: session.receivedSamples) else { return }
         finishAndCallback()
     }
 
@@ -567,8 +573,10 @@ final class StreamingAudioPlayer {
         callback(error)
     }
 
-    private func handleRendererFailure(_ error: Error?) {
-        guard let session = state.session else { return }
+    // The failure of a renderer that has since been replaced says nothing about
+    // the message playing now.
+    private func handleRendererFailure(_ error: Error?, failedRendererID: ObjectIdentifier) {
+        guard failedRendererID == ObjectIdentifier(renderer), let session = state.session else { return }
         reportError(error ?? PlayerError.rendererFailed, sessionID: session.id)
     }
 

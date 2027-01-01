@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import Testing
 @testable import AgentsAloud
@@ -261,6 +262,65 @@ struct StreamingAudioPlayerTests {
         speech.player.jump(by: 30)
         speech.continuation.finish()
         try await waitUntil { speech.hasFinished }
+    }
+
+    // MARK: - Ending while paused
+
+    @Test
+    @MainActor
+    func streamEndingWhilePausedStaysPaused() async throws {
+        let speech = try Jumpable()
+        speech.continuation.yield(silencePCM(milliseconds: 200))
+        // The audio runs dry with more apparently on its way.
+        try await waitUntil { (speech.player.position ?? 0) >= 0.2 }
+        speech.player.pause()
+        speech.continuation.finish()
+
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(speech.player.isPaused)
+        #expect(!speech.hasFinished)
+        speech.player.resume()
+        try await waitUntil { speech.hasFinished }
+    }
+
+    @Test
+    @MainActor
+    func audioThatNeverCameIsAFailure() async throws {
+        let player = StreamingAudioPlayer()
+        let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+        var finished = false
+        var failure: Error?
+        try player.play(
+            stream: stream,
+            sampleRate: 44_100,
+            onFinish: { finished = true },
+            onError: { failure = $0 }
+        )
+        continuation.finish()
+        try await waitUntil { finished || failure != nil }
+        #expect(!finished)
+        #expect(failure as? StreamingAudioPlayer.PlayerError == .noAudio)
+    }
+
+    // macOS drops what is playing when the output device changes, and reports
+    // it a little later. The clock runs on meanwhile.
+    @Test
+    @MainActor
+    func recoversFromWhereTheSoundStopped() async throws {
+        let speech = try Jumpable()
+        speech.continuation.yield(silencePCM(milliseconds: 5_000))
+        try await waitUntil { (speech.player.position ?? 0) > 0.8 }
+
+        let renderer = try #require(Mirror(reflecting: speech.player).children.first { $0.label == "renderer" }?.value)
+        NotificationCenter.default.post(
+            name: Notification.Name("AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification"),
+            object: renderer,
+            userInfo: ["AVSampleBufferAudioRendererFlushTimeKey": NSValue(time: CMTime(value: 300, timescale: 1_000))]
+        )
+        let position = try #require(speech.player.position)
+        #expect(position >= 0.3)
+        #expect(position < 0.5)
+        speech.player.stop()
     }
 
     @Test
