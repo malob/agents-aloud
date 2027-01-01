@@ -250,6 +250,8 @@ Nothing below is required to keep using the current optimization:
 ## Code map
 
 - [Production processor and execution modes](../Sources/Services/CodexCLISpeechProcessor.swift)
+- [Time limit, failures and logging, shared with Claude](../Sources/Services/RewriterCLI.swift)
+- [Finding the CLIs](../Sources/Services/CommandSearchPath.swift)
 - [JSONL parser](../Sources/Services/CodexExecJSONStream.swift)
 - [Parked App Server prototype](../Sources/Services/CodexAppServerSpeechProcessor.swift)
 - [Lean model catalog](../Sources/Services/CodexLeanModelCatalog.swift)

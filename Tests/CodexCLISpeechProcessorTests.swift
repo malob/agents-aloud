@@ -201,6 +201,18 @@ struct CodexCLISpeechProcessorTests {
         try await waitUntil(timeout: .seconds(4)) { !fakeCLI.isRunning }
     }
 
+    // The last event and the exit can arrive in either order.
+    @Test
+    func aLostConnectionIsReportedEvenIfTheCLIExits() async throws {
+        let fakeCLI = try makeFakeCLI(behavior: .connectionLostThenExit)
+        defer { fakeCLI.cleanup() }
+
+        for _ in 1...10 {
+            let rewrite = await CodexCLISpeechProcessor(binaryLocator: { fakeCLI.scriptURL }).rewrite(text: "Source.")
+            #expect(rewrite.failure == "Codex lost its connection: unexpected status 503")
+        }
+    }
+
     @Test
     func aStalledRewriteIsGivenUpAtTheTimeLimit() async throws {
         let fakeCLI = try makeFakeCLI(behavior: .stalled)
@@ -243,6 +255,7 @@ struct CodexCLISpeechProcessorTests {
         case malformedJSON
         case jsonTurnFailed
         case waitingForNetwork
+        case connectionLostThenExit
         case stalled
     }
 
@@ -297,6 +310,12 @@ struct CodexCLISpeechProcessorTests {
             /usr/bin/printf '%s\\n' '{"type":"turn.started"}'
             /usr/bin/printf '%s\\n' '{"type":"error","message":"Reconnecting... waiting for network (Connection failed)"}'
             exec /bin/sleep 30
+            """
+        case .connectionLostThenExit:
+            // No newline at the end, so it's parsed only once the CLI is gone.
+            """
+            /usr/bin/printf '%s' '{"type":"error","message":"Reconnecting... 1/5 (unexpected status 503)"}'
+            exit 1
             """
         case .stalled:
             """

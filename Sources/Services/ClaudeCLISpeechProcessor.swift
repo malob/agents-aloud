@@ -139,7 +139,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         let start = ContinuousClock.now
         guard let binaryURL = await locateBinary() else {
             return finish(
-                .failure(.init(category: .notFound, reason: "The claude command wasn't found.")),
+                .failure(.init(category: .notFound, reason: "The claude command wasn’t found.")),
                 source: text,
                 startedAt: start
             )
@@ -271,7 +271,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             try ChildProcess.launch(process)
         } catch {
             standardOutput.stop()
-            return failed(.launch, "Claude couldn't be started.")
+            return failed(.launch, "Claude couldn’t be started.")
         }
 
         // Post-launch re-check — the cancellation handler may have

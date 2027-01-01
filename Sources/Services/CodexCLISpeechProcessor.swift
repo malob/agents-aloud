@@ -346,7 +346,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                 callStartUptimeNanoseconds: callStartUptimeNanoseconds
             )
         } else {
-            SubprocessResult(.notFound, "The codex command wasn't found.")
+            SubprocessResult(.notFound, "The codex command wasn’t found.")
         }
         RewriterCLI.log(
             run.result,
@@ -385,7 +385,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                 try instructions.write(to: fileURL, atomically: true, encoding: .utf8)
                 modelInstructionsFileURL = fileURL
             } catch {
-                return SubprocessResult(.launch, "The rewriting instructions couldn't be saved.")
+                return SubprocessResult(.launch, "The rewriting instructions couldn’t be saved.")
             }
         }
 
@@ -481,7 +481,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             arguments.append(instructions)
         case .modelInstructionsFile:
             guard let modelInstructionsFileURL else {
-                return SubprocessResult(.launch, "The rewriting instructions couldn't be saved.")
+                return SubprocessResult(.launch, "The rewriting instructions couldn’t be saved.")
             }
             arguments.append(contentsOf: [
                 "-c",
@@ -526,7 +526,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             try ChildProcess.launch(process) { jsonStream.signalProcessExit() }
         } catch {
             resources.detachReadersAndCleanup()
-            return SubprocessResult(.launch, "Codex couldn't be started.")
+            return SubprocessResult(.launch, "Codex couldn’t be started.")
         }
 
         if processBox.isCancelled {
@@ -675,14 +675,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                 completionSource: .jsonTerminalEvent
             )
             resources.reapInBackground()
-            switch terminal {
-            case let .completed(message, _):
-                return SubprocessResult(output: message, metrics: metrics)
-            case let .failed(message):
-                return SubprocessResult(.service, failureReason(fromTurnError: message), metrics: metrics)
-            case let .connectionLost(message):
-                return SubprocessResult(.connection, connectionFailureReason(message), metrics: metrics)
-            }
+            return subprocessResult(for: terminal, metrics: metrics)
         }
 
         if resources.process.isRunning {
@@ -715,42 +708,41 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
 
         if processBox.isCancelled { return .cancelled }
 
-        let returnUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
-        if waitResult != .timedOut,
-           resources.process.terminationStatus == 0,
-           case let .completed(message, _) = snapshot.terminal {
-            return SubprocessResult(
-                output: message,
-                metrics: makeJSONMetrics(
-                    snapshot: snapshot,
-                    launchUptimeNanoseconds: launchUptimeNanoseconds,
-                    callStartUptimeNanoseconds: callStartUptimeNanoseconds,
-                    processExitUptimeNanoseconds: exitUptimeNanoseconds,
-                    returnUptimeNanoseconds: returnUptimeNanoseconds,
-                    completionSource: .jsonTerminalEvent
-                )
-            )
-        }
+        if waitResult == .timedOut { return .tookTooLong }
 
-        if case let .failed(message) = snapshot.terminal {
-            return SubprocessResult(
-                .service,
-                failureReason(fromTurnError: message),
-                metrics: makeJSONMetrics(
-                    snapshot: snapshot,
-                    launchUptimeNanoseconds: launchUptimeNanoseconds,
-                    callStartUptimeNanoseconds: callStartUptimeNanoseconds,
-                    processExitUptimeNanoseconds: exitUptimeNanoseconds,
-                    returnUptimeNanoseconds: returnUptimeNanoseconds,
-                    completionSource: .jsonTerminalEvent
-                )
-            )
+        let exitStatus = resources.process.terminationStatus
+        switch snapshot.terminal {
+        // An answer followed by a failed exit isn't trusted.
+        case .completed where exitStatus != 0:
+            return .exitedEarly(exitStatus)
+        case let terminal?:
+            return subprocessResult(for: terminal, metrics: makeJSONMetrics(
+                snapshot: snapshot,
+                launchUptimeNanoseconds: launchUptimeNanoseconds,
+                callStartUptimeNanoseconds: callStartUptimeNanoseconds,
+                processExitUptimeNanoseconds: exitUptimeNanoseconds,
+                returnUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds,
+                completionSource: .jsonTerminalEvent
+            ))
+        case nil:
+            return exitStatus == 0
+                ? SubprocessResult(.output, "Codex’s reply couldn’t be read.")
+                : .exitedEarly(exitStatus)
         }
+    }
 
-        if waitResult != .timedOut, resources.process.terminationStatus == 0 {
-            return SubprocessResult(.output, "Codex’s reply couldn’t be read.")
+    private static func subprocessResult(
+        for terminal: CodexExecJSONStream.Terminal,
+        metrics: Metrics
+    ) -> SubprocessResult {
+        switch terminal {
+        case let .completed(message, _):
+            return SubprocessResult(output: message, metrics: metrics)
+        case let .failed(message):
+            return SubprocessResult(.service, failureReason(fromTurnError: message), metrics: metrics)
+        case let .connectionLost(message):
+            return SubprocessResult(.connection, connectionFailureReason(message), metrics: metrics)
         }
-        return waitResult == .timedOut ? .tookTooLong : .exitedEarly(resources.process.terminationStatus)
     }
 
     private static func makeJSONMetrics(

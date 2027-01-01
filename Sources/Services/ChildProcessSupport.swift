@@ -120,6 +120,7 @@ final class OrphanGuard: @unchecked Sendable {
         shell.standardOutput = FileHandle.nullDevice
         shell.standardError = FileHandle.nullDevice
         ChildProcess.throwInsteadOfSigPipe(input.fileHandleForWriting)
+        pipe = nil
         guard (try? shell.run()) != nil else { return }
         self.shell = shell
         pipe = input.fileHandleForWriting
