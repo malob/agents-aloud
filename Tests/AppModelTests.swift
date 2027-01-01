@@ -2333,6 +2333,106 @@ struct AppModelTests {
         #expect(model.speechController.queue.isEmpty)
     }
 
+    // MARK: - How soon a change is read
+
+    // Live Speak on for "live", which is selected or in the background, and a
+    // way to add to its transcript.
+    @MainActor
+    private func makeListeningFixture(
+        isSelected: Bool
+    ) async throws -> (fixture: TestAppModelFixture, append: (Data) throws -> Void) {
+        let fixture = try makeTestAppModel(transcripts: [
+            "live.jsonl": fourMessageTranscript.replacingOccurrences(of: "session-1", with: "live"),
+            "other.jsonl": fourMessageTranscript.replacingOccurrences(of: "session-1", with: "other"),
+        ])
+        let model = fixture.model
+        await model.start()
+        model.selectedSessionID = "live"
+        try await waitUntil { model.transcriptMessages.count == 4 }
+        model.setLiveReadEnabled(true)
+        if !isSelected { model.selectedSessionID = "other" }
+        try await waitUntil { !model.isLoadingTranscript }
+
+        let liveURL = url("live", in: fixture)
+        let watcher = isSelected ? fixture.watcher : fixture.liveReadWatcher
+        return (fixture, { data in
+            let handle = try FileHandle(forWritingTo: liveURL)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: data)
+            watcher.emitChange()
+        })
+    }
+
+    @MainActor
+    private func spokenOrQueued(_ fixture: TestAppModelFixture) -> [String] {
+        let controller = fixture.model.speechController
+        return [controller.currentMessageID].compactMap(\.self) + controller.queue.map(\.id)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor
+    func repliesAreReadAtOnce(isSelected: Bool) async throws {
+        let (fixture, append) = try await makeListeningFixture(isSelected: isSelected)
+        defer { fixture.cleanup() }
+
+        // The quickest of a few, since a busy machine can hold up any of them.
+        var quickest = Duration.seconds(10)
+        for index in 1...5 {
+            try await Task.sleep(for: .milliseconds(150))
+            let written = ContinuousClock.now
+            try append(Data(reply("r\(index)", session: "live", secondsFromNow: 0).utf8))
+            try await waitUntil(pollInterval: .milliseconds(1)) { spokenOrQueued(fixture).contains("r\(index)") }
+            quickest = min(quickest, ContinuousClock.now - written)
+        }
+        #expect(quickest < .milliseconds(75))
+        #expect(spokenOrQueued(fixture) == (1...5).map { "r\($0)" })
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor
+    func constantWritingDoesNotHoldUpAReply(isSelected: Bool) async throws {
+        let (fixture, append) = try await makeListeningFixture(isSelected: isSelected)
+        defer { fixture.cleanup() }
+        let bookkeeping = Data(#"{"type":"system","subtype":"progress","sessionId":"live"}"#.utf8) + Data("\n".utf8)
+
+        try append(Data(reply("r1", session: "live", secondsFromNow: 0).utf8))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !spokenOrQueued(fixture).contains("r1"), ContinuousClock.now < deadline {
+            try append(bookkeeping)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(spokenOrQueued(fixture) == ["r1"])
+    }
+
+    // Long records take several writes, and a read can come between any two.
+    @Test(arguments: [true, false])
+    @MainActor
+    func partlyWrittenReplyIsReadOnceItIsWhole(isSelected: Bool) async throws {
+        let (fixture, append) = try await makeListeningFixture(isSelected: isSelected)
+        defer { fixture.cleanup() }
+
+        var expected: [String] = []
+        for (index, position) in ["start", "inside a character", "before the newline"].enumerated() {
+            let id = "é\(index)"
+            let line = Data(reply(id, session: "live", secondsFromNow: 0).utf8)
+            let cut = switch position {
+            case "start": 1
+            case "inside a character": try #require(line.firstIndex(of: 0xC3)) + 1
+            default: line.count - 1
+            }
+            try append(line.prefix(cut))
+            try await Task.sleep(for: .milliseconds(120))
+            #expect(spokenOrQueued(fixture) == expected)
+            try append(line.suffix(from: cut))
+            expected.append(id)
+            try await waitUntil { spokenOrQueued(fixture).count >= expected.count }
+            #expect(spokenOrQueued(fixture) == expected)
+        }
+        #expect(fixture.fakeDriver.startedRequests.map(\.text) == ["é0"])
+        #expect(fixture.model.speechController.queue.map(\.sourceText) == ["é1", "é2"])
+    }
+
     @Test
     @MainActor
     func liveSpeakRecoversFromAnyWatcherFailure() async throws {

@@ -95,6 +95,8 @@ final class SpeechController {
     // rewriter fails on every message, and one notice says so.
     @ObservationIgnored var rewriteFailureHandler: @MainActor (String) -> Void = { _ in }
     @ObservationIgnored private var isRewriterFailing = false
+    // Tells results of the current rewriter from those of one it replaced.
+    @ObservationIgnored private var processorGeneration = 0
 
     // The session whose message was last sent to a driver. Drives the
     // attribution cue: a new item whose sessionID differs from this
@@ -135,13 +137,13 @@ final class SpeechController {
         return result
     }
 
-    // The Task currently performing a SpeechTextProcessor.process call.
-    // Only one at a time — rewrites are serial. Once a target is
-    // picked it runs to completion; inserts never cancel an in-flight
-    // rewrite. Only explicit stop, item cancellation, or draining the
-    // target's automatic session cancels it.
-    @ObservationIgnored private var rewriterTask: Task<Void, Never>?
-    @ObservationIgnored private var rewriterTargetID: String?
+    // Rewrites in progress, by message. Usually one, which works through the
+    // queue in listening order. A second joins it only when the message that
+    // should play next would otherwise wait behind another one's rewrite, all
+    // of it silence if nothing is playing. Each runs to completion: only Stop,
+    // removing the message, or turning off its session's Live Speak cancels it.
+    @ObservationIgnored private var rewriteTasks: [String: Task<Void, Never>] = [:]
+    private static let maximumRewrites = 2
 
     // Gate on auto (Live Speak) promotion: "sessions can't interrupt
     // me while I work." Deliberately NOT a playback state — engaging
@@ -206,7 +208,7 @@ final class SpeechController {
 
     deinit {
         playbackErrorDismissTask?.cancel()
-        rewriterTask?.cancel()
+        rewriteTasks.values.forEach { $0.cancel() }
     }
 
     // Called by AppModel when the user toggles the optimization mode in
@@ -215,6 +217,7 @@ final class SpeechController {
     // new processor when their turn comes up.
     func setSpeechTextProcessor(_ processor: any SpeechTextProcessor) {
         speechTextProcessor = processor
+        processorGeneration += 1
         isRewriterFailing = false
     }
 
@@ -439,7 +442,7 @@ final class SpeechController {
         // start, not a transition from whatever was last heard.
         lastPlayedSessionID = nil
         clearPlaybackSuspension()
-        clearQueueAndRewriter()
+        clearQueueAndRewrites()
     }
 
     // Per-item cancel. Removes a single message from the speech
@@ -448,9 +451,8 @@ final class SpeechController {
     //  - If `messageID` is currently playing: stop that utterance,
     //    promote the next ready item in the queue (if any). Other
     //    queued items are untouched — this is "skip," not "stop."
-    //  - If `messageID` is the current rewriter target: cancel the
-    //    in-flight rewrite, remove it from the queue, and start the
-    //    rewriter on the next pending item.
+    //  - If `messageID` is being rewritten: cancel that rewrite, remove
+    //    the message from the queue, and start on the next pending item.
     //  - If `messageID` is otherwise in the queue: just remove it.
     //  - If `messageID` is nowhere in the pipeline: no-op.
     //
@@ -465,10 +467,7 @@ final class SpeechController {
         guard let index = pendingItems.firstIndex(where: { $0.id == messageID }) else {
             return
         }
-        let wasRewriterTarget = rewriterTargetID == messageID
-        if wasRewriterTarget {
-            cancelRewriterIfRunning()
-        }
+        cancelRewrite(of: messageID)
         pendingItems.remove(at: index)
         onQueueChanged()
     }
@@ -478,16 +477,9 @@ final class SpeechController {
     // sessions, the current utterance). Used by "Stop Live Speak"
     // for one session; manual intent survives toggling automatic speech off.
     func drainAutoQueue(for sessionID: String) {
-        let hadRewritingAutoForSession = rewriterTargetID.flatMap { id in
-            pendingItems.first(where: {
-                $0.id == id && $0.source == .auto && $0.sessionID == sessionID
-            })
-        } != nil
-        pendingItems.removeAll(where: { $0.source == .auto && $0.sessionID == sessionID })
-        if hadRewritingAutoForSession {
-            // The item the rewriter was working on got drained.
-            cancelRewriterIfRunning()
-        }
+        let drained = pendingItems.filter { $0.source == .auto && $0.sessionID == sessionID }
+        for item in drained { cancelRewrite(of: item.id) }
+        pendingItems.removeAll(where: drained.contains)
         onQueueChanged()
     }
 
@@ -560,7 +552,7 @@ final class SpeechController {
         // With nothing left to protect, the next arrival gets a fresh try.
         if pendingItems.isEmpty { clearPlaybackSuspension() }
         updateAutoSession()
-        startRewriterIfNeeded()
+        startRewritesIfNeeded()
         promoteNextIfReady()
         // The next message takes seconds to rewrite, or is waiting for this
         // one to end: time in which the voice can get ready.
@@ -569,62 +561,54 @@ final class SpeechController {
         }
     }
 
-    private func cancelRewriterIfRunning() {
-        rewriterTask?.cancel()
-        rewriterTask = nil
-        // Reset any .rewriting item back to .pending — we cancelled
-        // mid-rewrite, its result is no longer coming.
-        if let oldID = rewriterTargetID,
-           let idx = pendingItems.firstIndex(where: { $0.id == oldID }),
-           case .rewriting = pendingItems[idx].rewriteState {
-            pendingItems[idx].rewriteState = .pending
-        }
-        rewriterTargetID = nil
+    private func cancelRewrite(of messageID: String) {
+        rewriteTasks.removeValue(forKey: messageID)?.cancel()
     }
 
-    private func startRewriterIfNeeded() {
-        guard rewriterTask == nil else { return }
+    private func startRewritesIfNeeded() {
         // Use listening priority, including manual requests and the
         // current session's newest arrivals. With none left to prepare,
         // work ahead into other sessions (also while Hold is engaged).
-        guard let target = queue.first(where: { $0.rewriteState == .pending }),
-              let targetIdx = pendingItems.firstIndex(where: { $0.id == target.id }) else {
-            return
+        if rewriteTasks.isEmpty, let item = queue.first(where: { $0.rewriteState == .pending }) {
+            startRewrite(of: item)
         }
-        let targetID = target.id
-        let sourceText = target.sourceText
-        pendingItems[targetIdx].rewriteState = .rewriting
-        rewriterTargetID = targetID
+        if rewriteTasks.count < Self.maximumRewrites, let item = nextToPlay, item.rewriteState == .pending {
+            startRewrite(of: item)
+        }
+    }
+
+    private func startRewrite(of item: PendingSpeechItem) {
+        guard let index = pendingItems.firstIndex(where: { $0.id == item.id }) else { return }
+        pendingItems[index].rewriteState = .rewriting
 
         // Snapshot processor locally so the Task closes over the
         // current instance even if setSpeechTextProcessor swaps it
         // mid-rewrite (the in-flight call continues with the old one).
         let processor = speechTextProcessor
-        rewriterTask = Task { [weak self] in
-            let rewrite = await processor.rewrite(text: sourceText)
+        let generation = processorGeneration
+        rewriteTasks[item.id] = Task { [weak self] in
+            let rewrite = await processor.rewrite(text: item.sourceText)
+            // The same message may have been queued again since.
             guard !Task.isCancelled else { return }
-            await MainActor.run {
-                self?.handleRewriteResult(messageID: targetID, rewrite: rewrite)
-            }
+            self?.handleRewriteResult(messageID: item.id, rewrite: rewrite, generation: generation)
         }
     }
 
-    private func handleRewriteResult(messageID: String, rewrite: SpeechRewrite) {
-        // Only accept the result if this was still our target (didn't
-        // get cancelled + retargeted to a different item between the
-        // completion and this callback).
-        guard rewriterTargetID == messageID else { return }
-        rewriterTask = nil
-        rewriterTargetID = nil
+    private func handleRewriteResult(messageID: String, rewrite: SpeechRewrite, generation: Int) {
+        rewriteTasks[messageID] = nil
 
         if let idx = pendingItems.firstIndex(where: { $0.id == messageID }) {
             pendingItems[idx].rewriteState = .ready(rewrite.text)
         }
 
-        if let failure = rewrite.failure, !isRewriterFailing {
-            rewriteFailureHandler(failure)
+        // Once the user has replaced a rewriter, how its last messages went is
+        // no news, and must not pass for a failure or success of the new one.
+        if generation == processorGeneration {
+            if let failure = rewrite.failure, !isRewriterFailing {
+                rewriteFailureHandler(failure)
+            }
+            isRewriterFailing = rewrite.failure != nil
         }
-        isRewriterFailing = rewrite.failure != nil
 
         onQueueChanged()
     }
@@ -634,13 +618,15 @@ final class SpeechController {
     // jump it. Manual requests play through Hold; automatic items don't.
     private func promoteNextIfReady() {
         guard playbackState.activePlayback == nil, preview == nil else { return }
-        guard let item = queue.first(where: { !isGated($0) }),
+        guard let item = nextToPlay,
               case let .ready(text) = item.rewriteState,
               let index = pendingItems.firstIndex(where: { $0.id == item.id }) else { return }
 
         pendingItems.remove(at: index)
         speak(text: text, item: item)
     }
+
+    private var nextToPlay: PendingSpeechItem? { queue.first { !isGated($0) } }
 
     private func isGated(_ item: PendingSpeechItem) -> Bool {
         playbackSuspension != nil || (isHoldingAutoItems && item.source == .auto)
@@ -761,10 +747,11 @@ final class SpeechController {
         }
     }
 
-    private func clearQueueAndRewriter() {
+    private func clearQueueAndRewrites() {
         pendingItems.removeAll()
         autoSessionID = nil
-        cancelRewriterIfRunning()
+        rewriteTasks.values.forEach { $0.cancel() }
+        rewriteTasks.removeAll()
     }
 
     private func showPlaybackError(_ message: String) {
