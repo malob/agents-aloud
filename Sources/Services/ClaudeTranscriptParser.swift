@@ -50,7 +50,8 @@ enum ClaudeTranscriptParser {
                 }
 
                 messages.append(message)
-                if let messageID = entry.message?.id {
+                // A progress update stays one even right before a question.
+                if let messageID = entry.message?.id, entry.progressUpdate == nil {
                     messageIDsByUUID[message.id] = messageID
                     if entry.message?.content.questionText != nil {
                         questionMessageIDs.insert(messageID)
@@ -304,7 +305,8 @@ enum ClaudeTranscriptParser {
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n\n")
 
-            guard let text = joinedText.trimmedNonEmpty, text != filler else {
+            let progressUpdate = entry.progressUpdate
+            guard let text = progressUpdate ?? joinedText.trimmedNonEmpty, text != filler else {
                 return nil
             }
 
@@ -314,7 +316,8 @@ enum ClaudeTranscriptParser {
                 text: text,
                 timestamp: timestamp,
                 sessionID: entry.sessionID ?? "",
-                isIntermediate: envelope.stopReason == "tool_use"
+                isIntermediate: progressUpdate != nil
+                    || envelope.stopReason == "tool_use"
                     && question == nil
                     && text.count < fullAnswerLength
             )
@@ -422,7 +425,17 @@ private struct TranscriptLine: Decodable {
     let aiTitle: String?
     let customTitle: String?
     let isMeta: Bool?
+    let thinkingDisplay: String?
     let message: TranscriptEnvelope?
+
+    // A sentence or two for the user about work in progress, which Claude Code
+    // saves as a thinking block instead of text. The label on the record is
+    // what sets it apart: thinking without it, or labelled `summarized` or
+    // `omitted`, is the model's own reasoning and is never shown.
+    var progressUpdate: String? {
+        guard thinkingDisplay == "updates" else { return nil }
+        return message?.content.thinkingOnlyText
+    }
 
     enum CodingKeys: String, CodingKey {
         case type
@@ -433,6 +446,7 @@ private struct TranscriptLine: Decodable {
         case aiTitle
         case customTitle
         case isMeta
+        case thinkingDisplay
         case message
     }
 }
@@ -545,6 +559,12 @@ private enum TranscriptContent: Decodable {
         }
     }
 
+    // Nil when the record holds anything besides thinking.
+    var thinkingOnlyText: String? {
+        guard case let .items(items) = self, items.allSatisfy({ $0.type == "thinking" }) else { return nil }
+        return items.compactMap(\.thinking).joined(separator: "\n\n").trimmedNonEmpty
+    }
+
     var callsTool: Bool {
         guard case let .items(items) = self else { return false }
         return items.contains { $0.type == "tool_use" }
@@ -570,11 +590,13 @@ private enum TranscriptContent: Decodable {
 private struct TranscriptContentItem: Decodable {
     let type: String?
     let text: String?
+    let thinking: String?
     let questionInput: QuestionInput?
 
     enum CodingKeys: String, CodingKey {
         case type
         case text
+        case thinking
         case name
         case input
     }
@@ -583,6 +605,7 @@ private struct TranscriptContentItem: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         type = try container.decodeIfPresent(String.self, forKey: .type)
         text = try container.decodeIfPresent(String.self, forKey: .text)
+        thinking = try? container.decodeIfPresent(String.self, forKey: .thinking)
         // Other tools' inputs have shapes of their own, and a malformed call
         // must not take the rest of the message with it.
         let isQuestion = type == "tool_use"

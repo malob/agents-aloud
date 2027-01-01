@@ -507,6 +507,12 @@ Sources/
     is a separate record with the same `message.id`, written immediately before
     it; a load landing between the two leaves the text for the next load
     (`settledByteCount`) rather than mistaking it for narration.
+  - Claude Code saves some mid-turn messages only as a `thinking` block on a
+    record labelled `thinkingDisplay: "updates"`: a sentence or two meant for
+    the user. Non-empty ones are messages, and always narration, whatever their
+    length and even before a question. All other thinking (no label,
+    `summarized`, `omitted`) is the model's reasoning and stays hidden in both
+    modes.
   - Every turn-ending message is kept, including short "still waiting on my
     agents" notes and the ones a Stop hook prompts. Skipping those was measured
     and declined. `end_turn` doesn't mean blocked on the user (about a third are

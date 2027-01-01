@@ -453,4 +453,28 @@ struct ClaudeTranscriptParserTests {
 
         #expect(messages.map(\.isIntermediate) == [true, false, false])
     }
+
+    @Test
+    func progressUpdatesAreMidWorkMessagesAndOtherThinkingStaysHidden() {
+        func thinking(_ uuid: String, display: String?, _ text: String, messageID: String = "m1", second: Int) -> String {
+            let label = display.map { #""thinkingDisplay":"\#($0)","# } ?? ""
+            return assistantRecord(uuid, messageID: messageID, content: #"{"type":"thinking","thinking":"\#(text)","signature":"x"}"#, second: second)
+                .replacingOccurrences(of: #"{"type":"assistant","#, with: #"{"type":"assistant",\#(label)"#)
+        }
+        let long = String(repeating: "a", count: ClaudeTranscriptParser.fullAnswerLength)
+        let messages = ClaudeTranscriptParser.parseTranscript([
+            thinking("update", display: "updates", "Found the cause, fixing it now.", second: 1),
+            thinking("empty", display: "updates", "", second: 2),
+            thinking("unlabelled", display: nil, "Private.", second: 3),
+            thinking("summarized", display: "summarized", "Private.", second: 4),
+            thinking("omitted", display: "omitted", "Private.", second: 5),
+            thinking("long", display: "updates", long, second: 6),
+            thinking("before-question", display: "updates", "Two ways to go.", messageID: "m2", second: 7),
+            assistantRecord("question", messageID: "m2", content: questionBlock, second: 8),
+        ].joined(separator: "\n"))
+
+        #expect(messages.map(\.id) == ["update", "long", "before-question", "question"])
+        #expect(messages.map(\.isIntermediate) == [true, true, true, false])
+        #expect(messages.first?.text == "Found the cause, fixing it now.")
+    }
 }
