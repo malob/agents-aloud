@@ -18,6 +18,7 @@ enum ClaudeTranscriptParser {
             var messageIDsByUUID: [TranscriptMessage.ID: String] = [:]
             var midTurnPromptIDs: Set<TranscriptMessage.ID> = []
             var recordIDs: Set<String> = []
+            var toolCallFollowsLastPrompt = false
 
             for lineSlice in jsonLines(in: rawTranscript) {
                 guard let data = String(lineSlice).data(using: .utf8),
@@ -40,24 +41,31 @@ enum ClaudeTranscriptParser {
                 // by the edited resend. The marker is what the real CLI
                 // keys on to hide the original. If the message directly
                 // before the marker is a user prompt, it's the aborted
-                // one — drop it. If an assistant reply landed in
-                // between, the user interrupted mid-RESPONSE: that was
-                // a real turn and everything stays. (The marker itself
-                // is never displayed; the same rule also covers the
-                // "...for tool use" marker variant, where the
-                // in-between assistant message keeps the turn intact.)
+                // one — drop it. If an assistant reply or a tool call
+                // landed in between, the user interrupted mid-RESPONSE:
+                // that was a real turn and everything stays. Tool calls
+                // are tracked apart because they never become messages.
+                // (The marker itself is never displayed.)
                 // A prompt sent mid-turn was already delivered to a turn
                 // under way, so it stays too.
                 if Self.isInterruptionMarker(entry) {
-                    if let last = messages.last, last.role == .user, !midTurnPromptIDs.contains(last.id) {
+                    if let last = messages.last, last.role == .user,
+                       !toolCallFollowsLastPrompt, !midTurnPromptIDs.contains(last.id) {
                         messages.removeLast()
                     }
                     continue
                 }
 
+                if entry.type == "assistant", entry.message?.content.callsTool == true {
+                    toolCallFollowsLastPrompt = true
+                }
+
                 guard let message = makeTranscriptMessage(from: entry, using: dateParsers) else {
                     droppedLineCount += 1
                     continue
+                }
+                if message.role == .user {
+                    toolCallFollowsLastPrompt = false
                 }
 
                 if entry.attachment?.userPrompt != nil,

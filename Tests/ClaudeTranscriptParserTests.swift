@@ -506,6 +506,38 @@ struct ClaudeTranscriptParserTests {
         #expect(messages.map(\.id) == ["working", "typed"])
     }
 
+    // Work that shows no text, here a tool call, still means the prompt was
+    // acted on. Thinking alone doesn't: that is the usual state of a prompt
+    // the user takes back.
+    @Test
+    func interruptingToolWorkKeepsThePromptThatStartedIt() {
+        func shown(_ work: String...) -> [String] {
+            ClaudeTranscriptParser.parseTranscript(
+                ([typedPrompt("before", "First.", second: 1), typedPrompt("prompt", "Second.", second: 2)]
+                    + work
+                    + [interruptionMarker("marker", second: 8), typedPrompt("after", "Third.", second: 9)])
+                    .joined(separator: "\n")
+            ).map(\.id)
+        }
+        let toolCall = assistantRecord(
+            "call", messageID: "m1", content: #"{"type":"tool_use","id":"t1","name":"Bash","input":{}}"#, second: 4
+        )
+        let toolResult = #"{"type":"user","uuid":"result","timestamp":"2026-12-31T17:00:05Z","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#
+        let thinking = assistantRecord(
+            "thought", messageID: "m1", content: #"{"type":"thinking","thinking":"Hmm."}"#, second: 3
+        )
+
+        #expect(shown(thinking, toolCall, toolResult) == ["before", "prompt", "after"])
+        #expect(shown(toolCall) == ["before", "prompt", "after"])
+        #expect(shown(thinking) == ["before", "after"])
+        #expect(shown() == ["before", "after"])
+        // Tool work for an earlier prompt says nothing about a later one.
+        #expect(
+            shown(toolCall, toolResult, typedPrompt("aborted", "Never mind.", second: 6))
+                == ["before", "prompt", "after"]
+        )
+    }
+
     @Test
     func recordsRepeatedAtCompactionCountOnce() {
         let original = [
