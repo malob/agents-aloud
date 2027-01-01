@@ -12,10 +12,12 @@ final class StreamedSpeechPlayback {
         let eventHandler: @MainActor @Sendable (SpeechDriverEvent) -> Void
     }
 
-    private let player: StreamingAudioPlayer
+    // Made for the first utterance. Creating one talks to the audio system on
+    // the main thread, and each backend has a playback whether it's used or not.
+    private var player: StreamingAudioPlayer?
     private var active: Active?
 
-    init(player: StreamingAudioPlayer = StreamingAudioPlayer()) {
+    init(player: StreamingAudioPlayer? = nil) {
         self.player = player
     }
 
@@ -28,6 +30,8 @@ final class StreamedSpeechPlayback {
     ) throws {
         // SpeechController stops the previous utterance first, but two must
         // never overlap.
+        let player = self.player ?? StreamingAudioPlayer()
+        self.player = player
         player.stop()
         active = Active(request: request, eventHandler: eventHandler)
 
@@ -55,22 +59,22 @@ final class StreamedSpeechPlayback {
 
     func pause() {
         guard let active else { return }
-        player.pause()
+        player?.pause()
         active.eventHandler(.didPause(active.request.playbackID))
     }
 
     func resume() {
         guard let active else { return }
-        player.resume()
+        player?.resume()
         active.eventHandler(.didResume(active.request.playbackID))
     }
 
     func jump(by seconds: Double) {
-        player.jump(by: seconds)
+        player?.jump(by: seconds)
     }
 
     func stop() {
-        player.stop()
+        player?.stop()
         active = nil
     }
 
