@@ -21,9 +21,14 @@ import Darwin
 //   can't drift our rewrite behavior.
 // - `--ignore-rules`: skip user/project execpolicy `.rules` files. We
 //   aren't executing anything anyway.
-// - `--sandbox read-only`: defense-in-depth. The agent shouldn't need
-//   to touch the filesystem; if it tries, deny. Pairs with
-//   `approval_policy = "never"` (set via -c) for fully unattended runs.
+// - `disabledFeatures` and `--no-subagents`: the text being rewritten can
+//   quote anything, including instructions, and Codex arrives with tools that
+//   run commands, read files, and act on the accounts connected to the user's
+//   ChatGPT. None of them has a use here, so none of them is available.
+// - `--sandbox read-only`: a second barrier behind that. On its own it isn't
+//   enough: it still lets commands read every file, and doesn't cover connected
+//   accounts at all. Pairs with `approval_policy = "never"` (set via -c) for
+//   fully unattended runs.
 // - `--skip-git-repo-check`: `$TMPDIR` isn't a git repo; without this
 //   Codex refuses to start.
 // - `--color never`: no ANSI escapes in any captured output.
@@ -45,8 +50,7 @@ import Darwin
 // still needs for the two keys that have none (codex-cli 0.180.0). Leaving
 // them out isn't free: the defaults add ~1,100 tokens of approval and
 // personality instructions to every rewrite.
-// - `approval_policy = "never"`: don't pause for command approvals.
-//   Safe under read-only sandbox (no destructive action possible).
+// - `approval_policy = "never"`: never wait for an approval nobody can give.
 // - `personality = "none"`: no conversational warmth in the rewrite
 //   voice — speech text shouldn't have model-personality leakage.
 //
@@ -285,6 +289,21 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         var failure = "Codex didn't return a rewrite."
     }
 
+    // `shell_tool` alone leaves `view_image`, which reads files too. Codex
+    // routes its remaining tools through the code-mode host, so turning that
+    // off also stops any a later version adds there. An unknown name makes
+    // Codex refuse to start: if a release drops one, every rewrite fails
+    // visibly and the name goes.
+    private static let disabledFeatures = [
+        "shell_tool",
+        "view_image",
+        "code_mode_host",
+        "multi_agent",
+        "apps",
+        "plugins",
+        "hooks",
+    ]
+
     // Mirror of Claude's cap. Oversize messages still risk model-side
     // latency cliffs and token-limit edge cases; lift it only with eval
     // evidence for longer inputs.
@@ -485,7 +504,9 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
             // -c overrides for behavior not exposed via dedicated flags.
             "-c", "approval_policy=\"never\"",
             "-c", "personality=\"none\"",
+            "--no-subagents",
         ]
+        arguments += disabledFeatures.flatMap { ["--disable", $0] }
         if executionMode != .outputFileAfterExit {
             arguments.insert("--json", at: 1)
         }

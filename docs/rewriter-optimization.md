@@ -35,6 +35,11 @@ production wiring. This document is the starting point if the work resumes.
   `turn.completed`. A complete agent item by itself is not sufficient: the
   turn can still fail. These events are documented in
   [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode).
+- The rewriter has no working tools: the features that run commands, read
+  files, start sub-agents, run hooks, or reach connected accounts are disabled
+  by name (checked against codex-cli 0.180.0 on 2026-12-31 by pointing it at a
+  local fake provider and listing what it offered). Startup didn't get slower:
+  the median of six runs to the first request went from about 340 ms to 300 ms.
 - A background reaper owns the remaining process lifetime and temp-file
   cleanup. Cancellation, timeout, malformed output, and failed turns retain
   the existing source-text fallback contract. The output file is retained as

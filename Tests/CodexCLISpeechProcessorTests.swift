@@ -31,6 +31,15 @@ struct CodexCLISpeechProcessorTests {
         )
         #expect(!arguments.contains("--service-tier"))
         #expect(!arguments.contains("model_instructions_file="))
+
+        // A message can quote anything, including instructions, so nothing the
+        // model can call may run a command, read a file, or reach the user's
+        // connected accounts.
+        for feature in ["shell_tool", "view_image", "code_mode_host", "multi_agent", "apps", "plugins", "hooks"] {
+            #expect(arguments.contains("--disable\n\(feature)\n"), "\(feature) is still on")
+        }
+        #expect(arguments.contains("--no-subagents\n"))
+        #expect(arguments.contains("--sandbox\nread-only\n"))
     }
 
     @Test

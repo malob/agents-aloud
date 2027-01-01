@@ -151,6 +151,14 @@ Sources/
   Live Speak would read them aloud. For Claude, `entrypoint` alone
   isn't enough: see the registry facts below.
 
+- **Rewriters get no tools.** The text they rewrite can quote a web page or an
+  issue, so an instruction hidden there must have nothing to act with. Claude
+  takes `--tools ""`. Codex has no such switch, and its read-only sandbox isn't
+  one: commands can still read every file, and it doesn't cover the accounts
+  connected to the user's ChatGPT, which Codex offers by default. So each
+  feature is turned off by name. Before adding or removing one, list what's left
+  by pointing the CLI at a local fake provider.
+
 - **Claude rewrites launch with `--safe-mode`.** It keeps the user's CLAUDE.md,
   hooks and plugins out of the prompt and is the leanest mode that still uses
   their subscription; `--bare` needs an API key.
