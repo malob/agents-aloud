@@ -91,7 +91,7 @@ final class SpeechController {
     @ObservationIgnored var shouldAttributeFirstUtteranceProvider: @MainActor () -> Bool = { false }
 
     // Told why when a rewrite fails and its message will be read as written,
-    // Markdown and all. Only the first failure in a row is reported: a broken
+    // give or take the symbols. Only the first failure in a row is reported: a broken
     // rewriter fails on every message, and one notice says so.
     @ObservationIgnored var rewriteFailureHandler: @MainActor (String) -> Void = { _ in }
     @ObservationIgnored private var isRewriterFailing = false

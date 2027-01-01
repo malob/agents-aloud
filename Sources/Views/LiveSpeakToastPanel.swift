@@ -336,7 +336,7 @@ struct LiveSpeakToastView: View {
 }
 
 // The rewriter failed, so what's playing is the message as written. Without
-// this the only symptom is speech full of Markdown and URLs.
+// this the only symptom is speech that is harder to follow.
 struct RewriteFailureToastView: View {
     let reason: String
     let onDismiss: () -> Void
