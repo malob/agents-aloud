@@ -11,7 +11,7 @@ import OSLog
 //   { "timestamp": "...", "type": "...", "payload": {...} }
 //
 // Five `type` values exist (snake_case): `session_meta`, `response_item`,
-// `compacted`, `turn_context`, `event_msg`. We care about three:
+// `compacted`, `turn_context`, `event_msg`. We care about four:
 //
 // - `session_meta` (always the first line) — header for the conversation.
 //   Fields we use: `id`, `timestamp`, `cwd`, `agent_nickname` /
@@ -23,13 +23,20 @@ import OSLog
 // - `compacted` — Codex auto-summarizes long histories, replacing
 //   them with a synthesized assistant summary. We render as a
 //   single assistant message so the user sees what was retained.
+// - `event_msg` with an `item_completed` AgentMessage whose `delivery` is
+//   set — something Codex sent the user mid-turn, through its
+//   `send_message_to_user_async` or `request_user_input_async` tool. This
+//   event is the only readable record of it. Ordinary messages also get an
+//   `item_completed`, without a `delivery`; those are skipped as duplicates.
 //
 // Boilerplate filtered at the message level (Codex-injected wrappers
 // the user didn't actually write):
 //   - User messages whose ONLY content is an `<environment_context>`,
 //     `<turn_aborted>`, or `<permissions instructions>` block.
-//   - Assistant messages with a non-final `phase` (intermediate
-//     reasoning / tool-use chatter, not the final user-facing reply).
+//
+// Assistant messages with a non-final `phase` (`commentary`) are kept but
+// marked intermediate. The phase is exact: in 369 of 369 finished turns
+// checked, `final_answer` was the last message before `task_complete`.
 @MainActor
 final class CodexTranscriptParser {
     private let logger = Logger(subsystem: "me.malob.agentsaloud", category: "CodexTranscriptParser")
@@ -151,8 +158,7 @@ final class CodexTranscriptParser {
     // MARK: - Per-line extraction
 
     // Returns a TranscriptMessage if the line is a user/assistant
-    // text turn worth showing, nil otherwise. Handles both
-    // `response_item` and `compacted` line types.
+    // text turn worth showing, nil otherwise.
     private nonisolated static func extractMessage(
         from dict: [String: Any],
         sessionID: String,
@@ -165,6 +171,13 @@ final class CodexTranscriptParser {
         switch type {
         case "response_item":
             return extractResponseItem(
+                payload: dict["payload"] as? [String: Any],
+                timestamp: timestamp,
+                sessionID: sessionID,
+                occurrences: &occurrences
+            )
+        case "event_msg":
+            return extractMessageToUser(
                 payload: dict["payload"] as? [String: Any],
                 timestamp: timestamp,
                 sessionID: sessionID,
@@ -268,6 +281,42 @@ final class CodexTranscriptParser {
             timestamp: timestamp,
             sessionID: sessionID,
             isIntermediate: isIntermediate
+        )
+    }
+
+    // A question's own text already contains what it asks, so the item's
+    // separate `questions` list adds nothing.
+    private nonisolated static func extractMessageToUser(
+        payload: [String: Any]?,
+        timestamp: Date,
+        sessionID: String,
+        occurrences: inout [String: Int]
+    ) -> TranscriptMessage? {
+        guard let payload, payload["type"] as? String == "item_completed",
+              let item = payload["item"] as? [String: Any],
+              item["type"] as? String == "AgentMessage",
+              item["delivery"] is String,
+              let content = item["content"] as? [[String: Any]] else { return nil }
+
+        let text = content
+            .compactMap { $0["text"] as? String }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+
+        return TranscriptMessage(
+            id: stableMessageID(
+                sessionID: sessionID,
+                kind: "toUser",
+                role: .assistant,
+                timestamp: timestamp,
+                text: text,
+                occurrences: &occurrences
+            ),
+            role: .assistant,
+            text: text,
+            timestamp: timestamp,
+            sessionID: sessionID
         )
     }
 

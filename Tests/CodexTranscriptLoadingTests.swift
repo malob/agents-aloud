@@ -170,4 +170,27 @@ struct CodexTranscriptLoadingTests {
             try await expectTexts(load, finalOnly: false, ["recent"])
         }
     }
+
+    @Test
+    func messagesSentToTheUserMidTurnAppearInBothModes() async throws {
+        func item(_ text: String, phase: String, delivery: String, second: Int) -> String {
+            "{\"timestamp\":\"2026-12-31T20:00:\(String(format: "%02d", second)).000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"AgentMessage\",\"id\":\"i\(second)\",\"phase\":\"\(phase)\",\"delivery\":\(delivery),\"content\":[{\"type\":\"Text\",\"text\":\"\(text)\"}]}}}\n"
+        }
+        let started = message("start", role: "user", phase: nil, second: 1)
+            + item("aside", phase: "commentary", delivery: "null", second: 2)
+            + message("aside", phase: "commentary", second: 2)
+            + item("which one?", phase: "final_answer", delivery: "\"async\"", second: 3)
+        try await withRollout(started) { url, load in
+            try await expectTexts(load, finalOnly: false, ["start", "aside", "which one?"])
+            try await expectTexts(load, finalOnly: true, ["start", "which one?"])
+
+            try append(
+                item("heads up", phase: "final_answer", delivery: "\"async\"", second: 4)
+                    + item("done", phase: "final_answer", delivery: "null", second: 5)
+                    + message("done", second: 5),
+                to: url
+            )
+            try await expectTexts(load, finalOnly: true, ["start", "which one?", "heads up", "done"])
+        }
+    }
 }

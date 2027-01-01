@@ -356,7 +356,8 @@ actor CodexStorageService {
     private static func mayHoldMessage(_ line: Data) -> Bool {
         let isLong = line.count > 64 * 1024
         let searched = isLong ? line.prefix(512) : line
-        guard searched.range(of: Data("\"message\"".utf8)) != nil else { return false }
+        guard searched.range(of: Data("\"message\"".utf8)) != nil
+            || searched.range(of: Data("\"AgentMessage\"".utf8)) != nil else { return false }
         return !isLong || searched.range(of: Data("\"compacted\"".utf8)) == nil
     }
 
