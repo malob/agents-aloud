@@ -467,6 +467,14 @@ struct ClaudeTranscriptParserTests {
         return #"{"type":"attachment","uuid":"\#(uuid)","timestamp":"2026-12-31T17:00:\#(String(format: "%02d", second))Z","sessionId":"s","attachment":{"type":"queued_command","commandMode":"\#(mode)",\#(label)"source_uuid":"\#(source)","prompt":\#(prompt)}}"#
     }
 
+    private func typedPrompt(_ uuid: String, _ text: String, second: Int) -> String {
+        #"{"type":"user","origin":{"kind":"human"},"uuid":"\#(uuid)","timestamp":"2026-12-31T17:00:\#(String(format: "%02d", second))Z","sessionId":"s","message":{"role":"user","content":"\#(text)"}}"#
+    }
+
+    private func interruptionMarker(_ uuid: String, second: Int) -> String {
+        #"{"type":"user","uuid":"\#(uuid)","timestamp":"2026-12-31T17:00:\#(String(format: "%02d", second))Z","sessionId":"s","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#
+    }
+
     @Test
     func promptsTypedMidTurnAppearOnceAndAutomaticOnesDoNot() {
         let messages = ClaudeTranscriptParser.parseTranscript([
@@ -496,6 +504,26 @@ struct ClaudeTranscriptParserTests {
         ].joined(separator: "\n"))
 
         #expect(messages.map(\.id) == ["working", "typed"])
+    }
+
+    @Test
+    func recordsRepeatedAtCompactionCountOnce() {
+        let original = [
+            typedPrompt("aborted", "Draft.", second: 1),
+            interruptionMarker("marker", second: 2),
+            typedPrompt("sent", "Final.", second: 3),
+            assistantRecord("reply", messageID: "m1", content: textBlock("Done."), second: 4),
+            queuedPrompt("q1", source: "typed", origin: "human", prompt: #""Use blue.""#, second: 5),
+            typedPrompt("waiting", "And then?", second: 6),
+        ]
+        let messages = ClaudeTranscriptParser.parseTranscript(
+            (original + original.dropLast() + [#"{"type":"system","subtype":"compact_boundary","uuid":"compacted"}"#])
+                .joined(separator: "\n")
+        )
+
+        // Were the repeated marker still acted on, it would take "waiting",
+        // the last prompt before the repeats, for an aborted one.
+        #expect(messages.map(\.id) == ["sent", "reply", "typed", "waiting"])
     }
 
     @Test

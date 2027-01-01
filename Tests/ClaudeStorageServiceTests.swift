@@ -423,6 +423,34 @@ struct ClaudeStorageServiceTests {
     }
 
     @Test
+    func compactionRepeatsDoNotUseUpTheWindow() async throws {
+        let projectsRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: projectsRoot) }
+
+        let lines = (0..<80).map(generatedLine(index:))
+        try lines[..<79].joined().write(to: transcriptURL, atomically: true, encoding: .utf8)
+        let before = ClaudeStorageService(projectsRoot: projectsRoot)
+        let session = try #require(try await before.loadSessions().first)
+        _ = try await before.loadTranscript(for: session, filterToFinalOnly: false)
+
+        try await Task.sleep(for: .milliseconds(50))  // ensure mtime advances
+        let handle = try FileHandle(forWritingTo: transcriptURL)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((lines[39..<79] + lines[79...]).joined().utf8))
+        try handle.close()
+
+        let newest = (30..<80).map { "msg-\($0)" }
+        for service in [before, ClaudeStorageService(projectsRoot: projectsRoot)] {
+            let messages = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
+            #expect(messages.map(\.id) == newest)
+        }
+    }
+
+    @Test
     func loadTranscriptFinalOnlyDropsIntermediateAssistantMessages() async throws {
         // Filter contract: with filterToFinalOnly: true, assistant
         // messages whose stop_reason is "tool_use" are dropped from

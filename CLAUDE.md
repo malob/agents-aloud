@@ -557,6 +557,11 @@ Sources/
   but the same one can be recorded again later, so their ID is `source_uuid`.
   (398 conversations, 2026-12-31.)
 
+- **Compaction can write earlier records out again**, with the same `uuid` and
+  timestamp, just before the `compact_boundary` record (18 of 1,719
+  transcripts, up to 2,857 records, 2026-12-31). The parser keeps the first
+  copy only, and skips the rest before applying any other rule.
+
 - **Transcripts hold a rolling window of 10 or 50 messages depending
   on the intermediate-message filter, never the full JSONL.** Claude cold
   loads tail-read in widening chunks (256 KB initial, doubles on

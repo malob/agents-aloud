@@ -17,11 +17,19 @@ enum ClaudeTranscriptParser {
             var questionMessageIDs: Set<String> = []
             var messageIDsByUUID: [TranscriptMessage.ID: String] = [:]
             var midTurnPromptIDs: Set<TranscriptMessage.ID> = []
+            var recordIDs: Set<String> = []
 
             for lineSlice in jsonLines(in: rawTranscript) {
                 guard let data = String(lineSlice).data(using: .utf8),
                       let entry = try? decoder.decode(TranscriptLine.self, from: data) else {
                     droppedLineCount += 1
+                    continue
+                }
+
+                // Compaction sometimes writes earlier records out again,
+                // unchanged. Skipped before the marker rule below: a repeated
+                // marker would take the newest prompt for an aborted one.
+                if let recordID = entry.uuid, !recordIDs.insert(recordID).inserted {
                     continue
                 }
 
