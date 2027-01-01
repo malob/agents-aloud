@@ -274,6 +274,26 @@ enum ClaudeTranscriptParser {
     // turn's last message.
     static let fullAnswerLength = 450
 
+    // A typed slash command as the user wrote it: "/review main". These rarely
+    // carry an origin label but have a shape of their own: a name, a message that
+    // repeats it, and optional arguments, each in a tag.
+    private static func slashCommand(in content: String) -> String? {
+        guard content.hasPrefix("<command-name>") || content.hasPrefix("<command-message>"),
+              let name = value(ofTag: "command-name", in: content) else {
+            return nil
+        }
+        let arguments = value(ofTag: "command-args", in: content)
+        return ([name] + [arguments].compactMap(\.self)).joined(separator: " ")
+    }
+
+    private static func value(ofTag tag: String, in content: String) -> String? {
+        guard let start = content.range(of: "<\(tag)>"),
+              let end = content.range(of: "</\(tag)>", range: start.upperBound..<content.endIndex) else {
+            return nil
+        }
+        return String(content[start.upperBound..<end.lowerBound]).trimmedNonEmpty
+    }
+
     private static func makeTranscriptMessage(
         from entry: TranscriptLine,
         using dateParsers: ISO8601DateParsers
@@ -306,7 +326,8 @@ enum ClaudeTranscriptParser {
 
         switch (entry.type, envelope.role) {
         case ("user", "user"):
-            guard let text = envelope.content.plainUserText?.trimmedNonEmpty else {
+            guard let content = envelope.content.plainUserText?.trimmedNonEmpty,
+                  let text = slashCommand(in: content) ?? (entry.origin?.isUser == true ? content : nil) else {
                 return nil
             }
 
@@ -445,6 +466,7 @@ private struct TranscriptLine: Decodable {
     let aiTitle: String?
     let customTitle: String?
     let isMeta: Bool?
+    let origin: TranscriptOrigin?
     let thinkingDisplay: String?
     let attachment: TranscriptAttachment?
     let message: TranscriptEnvelope?
@@ -467,9 +489,31 @@ private struct TranscriptLine: Decodable {
         case aiTitle
         case customTitle
         case isMeta
+        case origin
         case thinkingDisplay
         case attachment
         case message
+    }
+}
+
+// Who a prompt came from. Claude Code hands background-task notices, messages
+// from other sessions and the like to Claude as user records, so the role
+// alone doesn't mean the user wrote it. What they type is labelled `human`;
+// anything else, or no label, is automatic. (Typed slash commands are the one
+// unlabelled exception. Checked on 12,409 records: labels are complete from
+// July 2026 on.)
+private struct TranscriptOrigin: Decodable {
+    let kind: String?
+
+    var isUser: Bool { kind == "human" }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+    }
+
+    // Never throws: an unexpected shape must not drop the whole record.
+    init(from decoder: Decoder) {
+        kind = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .kind)
     }
 }
 
@@ -490,16 +534,12 @@ private struct TranscriptAttachment: Decodable {
         case sourceID = "source_uuid"
     }
 
-    private struct Origin: Decodable {
-        let kind: String?
-    }
-
     // Never throws: attachments come in dozens of shapes, and failing on one
     // would drop the whole record.
     init(from decoder: Decoder) {
         let container = try? decoder.container(keyedBy: CodingKeys.self)
         let isUserPrompt = (try? container?.decode(String.self, forKey: .type)) == "queued_command"
-            && (try? container?.decode(Origin.self, forKey: .origin))?.kind == "human"
+            && (try? container?.decode(TranscriptOrigin.self, forKey: .origin))?.isUser == true
         userPrompt = isUserPrompt ? try? container?.decode(TranscriptContent.self, forKey: .prompt) : nil
         sourceID = isUserPrompt ? try? container?.decode(String.self, forKey: .sourceID) : nil
     }

@@ -10,9 +10,6 @@ import Textual
 // .equatable() keeps those scoped to real changes).
 //
 // Render branches follow the parse-time `Content` classification:
-// - .literal — Claude's XML-ish envelopes (hook notifications, slash
-//   command metadata): verbatim by design, markdown heuristics would
-//   mangle them.
 // - .plainText — no markdown constructs detected: plain Text.
 // - .markdown — Textual's StructuredText: block rendering with code
 //   blocks, headings, tables, lists, and native text selection.
@@ -41,7 +38,7 @@ struct TranscriptMarkdownView: View, Equatable {
 
     var body: some View {
         switch content {
-        case let .literal(text), let .plainText(text):
+        case let .plainText(text):
             Text(verbatim: text)
                 .font(.body)
                 .foregroundStyle(.primary)

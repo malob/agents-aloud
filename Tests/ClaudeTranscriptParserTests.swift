@@ -9,7 +9,7 @@ struct ClaudeTranscriptParserTests {
         {"type":"assistant","uuid":"assistant-1","timestamp":"2026-04-17T17:00:02Z","sessionId":"session-123","message":{"role":"assistant","content":[{"type":"text","text":"First paragraph."},{"type":"tool_use","name":"Read"},{"type":"text","text":"Second paragraph."}]}}
         {"type":"user","uuid":"meta-user","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-123","isMeta":true,"message":{"role":"user","content":"Hook output"}}
         {"type":"assistant","uuid":"assistant-2","timestamp":"2026-04-17T17:00:03Z","sessionId":"session-123","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash"}]}}
-        {"type":"user","uuid":"user-1","timestamp":"2026-04-17T17:00:01Z","sessionId":"session-123","message":{"role":"user","content":"Tell me what happened."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:01Z","sessionId":"session-123","message":{"role":"user","content":"Tell me what happened."}}
         """
 
         let messages = ClaudeTranscriptParser.parseTranscript(rawTranscript)
@@ -35,7 +35,7 @@ struct ClaudeTranscriptParserTests {
         // user bubbles: the isMeta "[Image: source: …]" annotation and
         // a tool_result envelope (also array content, but no text block).
         let rawTranscript = """
-        {"type":"user","uuid":"user-img","timestamp":"2026-04-17T17:00:00Z","sessionId":"s","message":{"role":"user","content":[{"type":"text","text":"Here's a screenshot, any idea?"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-img","timestamp":"2026-04-17T17:00:00Z","sessionId":"s","message":{"role":"user","content":[{"type":"text","text":"Here's a screenshot, any idea?"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}}
         {"type":"user","uuid":"meta-img","timestamp":"2026-04-17T17:00:01Z","sessionId":"s","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"[Image: source: /tmp/shot.png]"}]}}
         {"type":"user","uuid":"tool-res","timestamp":"2026-04-17T17:00:02Z","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"output"}]}}
         {"type":"assistant","uuid":"a-1","timestamp":"2026-04-17T17:00:03Z","sessionId":"s","message":{"role":"assistant","content":[{"type":"text","text":"Looking now."}]}}
@@ -51,7 +51,7 @@ struct ClaudeTranscriptParserTests {
     @Test
     func parseTranscriptAcceptsFractionalAndStandardISO8601Timestamps() {
         let rawTranscript = """
-        {"type":"user","uuid":"user-1","timestamp":"2026-04-17T17:00:00.250Z","sessionId":"session-123","message":{"role":"user","content":"Fractional time"}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:00.250Z","sessionId":"session-123","message":{"role":"user","content":"Fractional time"}}
         {"type":"assistant","uuid":"assistant-1","timestamp":"2026-04-17T17:00:01Z","sessionId":"session-123","message":{"role":"assistant","content":[{"type":"text","text":"Standard time"}]}}
         """
 
@@ -70,27 +70,8 @@ struct ClaudeTranscriptParserTests {
     }
 
     @Test
-    func parseTranscriptPrecomputesLiteralAndMarkdownRenderingModes() {
+    func parseTranscriptRecognizesMarkdownEdges() {
         let rawTranscript = """
-        {"type":"user","uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-123","message":{"role":"user","content":"<task-notification>Task output</task-notification>"}}
-        {"type":"assistant","uuid":"assistant-1","timestamp":"2026-04-17T17:00:01Z","sessionId":"session-123","message":{"role":"assistant","content":[{"type":"text","text":"# Heading\\n\\n- one\\n- two"}]}}
-        """
-
-        let messages = ClaudeTranscriptParser.parseTranscript(rawTranscript)
-
-        #expect(messages.map(\.content) == [
-            .literal("<task-notification>Task output</task-notification>"),
-            .markdown("# Heading\n\n- one\n- two"),
-        ])
-    }
-
-    @Test
-    func parseTranscriptRecognizesLiteralPrefixesAndMarkdownEdges() {
-        let rawTranscript = """
-        {"type":"user","uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-123","message":{"role":"user","content":"<command-message>test</command-message>"}}
-        {"type":"user","uuid":"user-2","timestamp":"2026-04-17T17:00:01Z","sessionId":"session-123","message":{"role":"user","content":"<local-command-caveat>Heads up</local-command-caveat>"}}
-        {"type":"user","uuid":"user-3","timestamp":"2026-04-17T17:00:01.500Z","sessionId":"session-123","message":{"role":"user","content":"<command-name>ship-it</command-name>"}}
-        {"type":"user","uuid":"user-4","timestamp":"2026-04-17T17:00:01.750Z","sessionId":"session-123","message":{"role":"user","content":"<command-args>--help</command-args>"}}
         {"type":"assistant","uuid":"assistant-1","timestamp":"2026-04-17T17:00:02Z","sessionId":"session-123","message":{"role":"assistant","content":[{"type":"text","text":"1. item"}]}}
         {"type":"assistant","uuid":"assistant-2","timestamp":"2026-04-17T17:00:03Z","sessionId":"session-123","message":{"role":"assistant","content":[{"type":"text","text":"1.item"}]}}
         {"type":"assistant","uuid":"assistant-3","timestamp":"2026-04-17T17:00:04Z","sessionId":"session-123","message":{"role":"assistant","content":[{"type":"text","text":"`inline code`"}]}}
@@ -108,10 +89,6 @@ struct ClaudeTranscriptParserTests {
         let messages = ClaudeTranscriptParser.parseTranscript(rawTranscript)
 
         #expect(messages.map(\.content) == [
-            .literal("<command-message>test</command-message>"),
-            .literal("<local-command-caveat>Heads up</local-command-caveat>"),
-            .literal("<command-name>ship-it</command-name>"),
-            .literal("<command-args>--help</command-args>"),
             .markdown("1. item"),
             .plainText("1.item"),
             .markdown("`inline code`"),
@@ -138,7 +115,7 @@ struct ClaudeTranscriptParserTests {
             sessionID: "session-123"
         )
         let rawTranscript = """
-        {"type":"user","uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-123","cwd":"/Users/malo/Code/project","message":{"role":"user","content":"Please review this branch."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-123","cwd":"/Users/malo/Code/project","message":{"role":"user","content":"Please review this branch."}}
         {"type":"ai-title","sessionId":"session-123","aiTitle":"AI Title"}
         {"type":"custom-title","sessionId":"session-123","customTitle":"Custom Title"}
         """
@@ -168,7 +145,7 @@ struct ClaudeTranscriptParserTests {
             sessionID: "session-123"
         )
         let rawTranscript = """
-        {"type":"user","uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-123","message":{"role":"user","content":"Prompt title should lose to metadata."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-123","message":{"role":"user","content":"Prompt title should lose to metadata."}}
         """
 
         let summary = ClaudeTranscriptParser.summarizeTranscript(
@@ -187,7 +164,7 @@ struct ClaudeTranscriptParserTests {
         let summary = ClaudeTranscriptParser.summarizeTranscript(
             """
             {"type":"user","uuid":"meta-user","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-123","isMeta":true,"message":{"role":"user","content":"Hook output"}}
-            {"type":"user","uuid":"user-1","timestamp":"2026-04-17T17:00:01Z","sessionId":"session-123","message":{"role":"user","content":"Real first prompt"}}
+            {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:01Z","sessionId":"session-123","message":{"role":"user","content":"Real first prompt"}}
             """,
             fileURL: URL(fileURLWithPath: "/tmp/project/session-123.jsonl"),
             modifiedAt: Date(timeIntervalSince1970: 1_713_374_400),
@@ -203,7 +180,7 @@ struct ClaudeTranscriptParserTests {
         let longPrompt = String(repeating: "A", count: 120)
         let summary = ClaudeTranscriptParser.summarizeTranscript(
             """
-            {"type":"user","uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-123","message":{"role":"user","content":"\(longPrompt)"}}
+            {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-123","message":{"role":"user","content":"\(longPrompt)"}}
             """,
             fileURL: URL(fileURLWithPath: "/tmp/my-project/session-123.jsonl"),
             modifiedAt: Date(timeIntervalSince1970: 1_713_374_400),
@@ -247,7 +224,7 @@ struct ClaudeTranscriptParserTests {
         let lastRealTurn = Date(timeIntervalSince1970: 1_713_373_200)  // 2024-04-17T17:00:00Z
         let fileModifiedAt = Date(timeIntervalSince1970: 1_713_380_000)  // 18:53:20Z, after the recap
         let rawTranscript = """
-        {"type":"user","uuid":"user-1","timestamp":"2024-04-17T16:59:00Z","sessionId":"session-123","message":{"role":"user","content":"Ship the hold gate."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2024-04-17T16:59:00Z","sessionId":"session-123","message":{"role":"user","content":"Ship the hold gate."}}
         {"type":"assistant","uuid":"assistant-1","timestamp":"2024-04-17T17:00:00Z","sessionId":"session-123","message":{"role":"assistant","content":[{"type":"text","text":"Done."}]}}
         {"type":"system","subtype":"turn_duration","uuid":"sys-1","timestamp":"2024-04-17T17:00:05Z","sessionId":"session-123","content":"42s"}
         {"type":"system","subtype":"away_summary","uuid":"sys-2","timestamp":"2024-04-17T17:30:00Z","sessionId":"session-123","content":"We built the hold gate. (disable recaps in /config)"}
@@ -315,9 +292,9 @@ struct ClaudeTranscriptParserTests {
         // "[Request interrupted by user]" entry, followed by the
         // edited resend. Only the resend should display.
         let rawTranscript = """
-        {"type":"user","uuid":"user-original","timestamp":"2026-06-11T20:08:52Z","sessionId":"s","message":{"role":"user","content":"First draft with a typo."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-original","timestamp":"2026-06-11T20:08:52Z","sessionId":"s","message":{"role":"user","content":"First draft with a typo."}}
         {"type":"user","uuid":"marker-1","timestamp":"2026-06-11T20:08:58Z","sessionId":"s","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}
-        {"type":"user","uuid":"user-edited","timestamp":"2026-06-11T20:08:59Z","sessionId":"s","message":{"role":"user","content":"First draft, fixed."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-edited","timestamp":"2026-06-11T20:08:59Z","sessionId":"s","message":{"role":"user","content":"First draft, fixed."}}
         {"type":"assistant","uuid":"assistant-1","timestamp":"2026-06-11T20:09:05Z","sessionId":"s","message":{"role":"assistant","content":[{"type":"text","text":"Reply to the fixed draft."}]}}
         """
 
@@ -333,10 +310,10 @@ struct ClaudeTranscriptParserTests {
         // output — that turn happened and must stay. Only the marker
         // itself is hidden.
         let rawTranscript = """
-        {"type":"user","uuid":"user-1","timestamp":"2026-06-11T20:00:00Z","sessionId":"s","message":{"role":"user","content":"Long question."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-06-11T20:00:00Z","sessionId":"s","message":{"role":"user","content":"Long question."}}
         {"type":"assistant","uuid":"assistant-partial","timestamp":"2026-06-11T20:00:05Z","sessionId":"s","message":{"role":"assistant","content":[{"type":"text","text":"Partial answer before the escape."}]}}
         {"type":"user","uuid":"marker-1","timestamp":"2026-06-11T20:00:08Z","sessionId":"s","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}
-        {"type":"user","uuid":"user-2","timestamp":"2026-06-11T20:00:15Z","sessionId":"s","message":{"role":"user","content":"New direction."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-2","timestamp":"2026-06-11T20:00:15Z","sessionId":"s","message":{"role":"user","content":"New direction."}}
         """
 
         let messages = ClaudeTranscriptParser.parseTranscript(rawTranscript)
@@ -380,7 +357,7 @@ struct ClaudeTranscriptParserTests {
     func systemRemindersAreRemovedFromPromptsButPastedTagsStay() throws {
         func prompt(_ content: Any) throws -> [String] {
             let record: [String: Any] = [
-                "type": "user", "uuid": "u", "timestamp": "2026-12-31T20:00:00.000Z", "sessionId": "s",
+                "type": "user", "origin": ["kind": "human"], "uuid": "u", "timestamp": "2026-12-31T20:00:00.000Z", "sessionId": "s",
                 "message": ["role": "user", "content": content],
             ]
             let line = String(decoding: try JSONSerialization.data(withJSONObject: record), as: UTF8.self)
@@ -519,5 +496,35 @@ struct ClaudeTranscriptParserTests {
         ].joined(separator: "\n"))
 
         #expect(messages.map(\.id) == ["working", "typed"])
+    }
+
+    @Test
+    func onlyWhatTheUserTypedIsShownAsTheirs() throws {
+        func shown(_ content: String, origin: Any?) throws -> [String] {
+            var record: [String: Any] = [
+                "type": "user", "uuid": "u", "timestamp": "2026-12-31T20:00:00.000Z", "sessionId": "s",
+                "message": ["role": "user", "content": content],
+            ]
+            record["origin"] = origin
+            let line = String(decoding: try JSONSerialization.data(withJSONObject: record), as: UTF8.self)
+            return ClaudeTranscriptParser.parseTranscript(line).map(\.text)
+        }
+        let human = ["kind": "human"]
+        let notice = "<task-notification>\n<task-id>a1</task-id>\n</task-notification>"
+
+        #expect(try shown("Fix the bug", origin: human) == ["Fix the bug"])
+        // Quoting a notice doesn't make it one.
+        #expect(try shown(notice, origin: human) == [notice])
+        #expect(try shown(notice, origin: ["kind": "task-notification"]) == [])
+        #expect(try shown("Background (from the session that started this)", origin: nil) == [])
+        #expect(try shown("Unknown label shape", origin: "human") == [])
+        #expect(try shown("<local-command-stdout>Done</local-command-stdout>", origin: nil) == [])
+
+        // Typed commands, in both orders Claude Code writes the tags.
+        let withArguments = "<command-name>/review</command-name>\n<command-message>review</command-message>\n<command-args>main --fix</command-args>"
+        #expect(try shown(withArguments, origin: nil) == ["/review main --fix"])
+        let bare = "<command-message>compact</command-message>\n<command-name>/compact</command-name>"
+        #expect(try shown(bare, origin: nil) == ["/compact"])
+        #expect(try shown(bare, origin: human) == ["/compact"])
     }
 }

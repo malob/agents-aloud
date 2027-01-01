@@ -264,9 +264,9 @@ private func makeTestAppModel(
 }
 
 private let fourMessageTranscript = """
-{"type":"user","uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-1","cwd":"/Users/malo/Code/demo-project","message":{"role":"user","content":"First question."}}
+{"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-1","cwd":"/Users/malo/Code/demo-project","message":{"role":"user","content":"First question."}}
 {"type":"assistant","uuid":"assistant-1","timestamp":"2026-04-17T17:00:01Z","sessionId":"session-1","message":{"role":"assistant","content":[{"type":"text","text":"Reply one."}]}}
-{"type":"user","uuid":"user-2","timestamp":"2026-04-17T17:00:02Z","sessionId":"session-1","message":{"role":"user","content":"Second question."}}
+{"type":"user","origin":{"kind":"human"},"uuid":"user-2","timestamp":"2026-04-17T17:00:02Z","sessionId":"session-1","message":{"role":"user","content":"Second question."}}
 {"type":"assistant","uuid":"assistant-2","timestamp":"2026-04-17T17:00:03Z","sessionId":"session-1","message":{"role":"assistant","content":[{"type":"text","text":"Reply two."}]}}
 
 """
@@ -1082,14 +1082,14 @@ struct AppModelTests {
         // The prompt lands and commits — the window slides FORWARD over
         // msg-10, replacing the known-set with a window that no longer
         // contains it.
-        try append("{\"type\":\"user\",\"uuid\":\"user-60\",\"timestamp\":\"2026-04-17T17:01:00Z\",\"sessionId\":\"session-1\",\"message\":{\"role\":\"user\",\"content\":\"Yeah, go ahead.\"}}\n")
+        try append("{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"uuid\":\"user-60\",\"timestamp\":\"2026-04-17T17:01:00Z\",\"sessionId\":\"session-1\",\"message\":{\"role\":\"user\",\"content\":\"Yeah, go ahead.\"}}\n")
         watcher.emitChange()
         try await waitUntil { model.transcriptState.messages(for: firstSession.id).last?.id == "user-60" }
 
         // Escape: the marker record lands (text-block form, as CLI
         // 2.1.222 writes it). Its parse-time rule drops the prompt, and
         // the window slides BACK — msg-10 scrolls in.
-        try append("{\"type\":\"user\",\"uuid\":\"user-61\",\"timestamp\":\"2026-04-17T17:01:04Z\",\"sessionId\":\"session-1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}\n")
+        try append("{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"uuid\":\"user-61\",\"timestamp\":\"2026-04-17T17:01:04Z\",\"sessionId\":\"session-1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}\n")
         watcher.emitChange()
         try await waitUntil { model.transcriptState.messages(for: firstSession.id).last?.id == "msg-59" }
 
@@ -1122,7 +1122,7 @@ struct AppModelTests {
 
         // Start with a session that has only a user prompt, no assistant reply.
         let initialContent = """
-        {"type":"user","uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-1","cwd":"/Users/malo/Code/demo-project","message":{"role":"user","content":"Start question."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-1","cwd":"/Users/malo/Code/demo-project","message":{"role":"user","content":"Start question."}}
 
         """
         try initialContent.write(to: transcriptURL, atomically: true, encoding: .utf8)
@@ -1434,11 +1434,11 @@ struct AppModelTests {
         let sessionA = projectDirectory.appendingPathComponent("session-a.jsonl", isDirectory: false)
         let sessionB = projectDirectory.appendingPathComponent("session-b.jsonl", isDirectory: false)
         try """
-        {"type":"user","uuid":"u-a","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-a","cwd":"/x","message":{"role":"user","content":"A's prompt."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"u-a","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-a","cwd":"/x","message":{"role":"user","content":"A's prompt."}}
 
         """.write(to: sessionA, atomically: true, encoding: .utf8)
         try """
-        {"type":"user","uuid":"u-b","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-b","cwd":"/x","message":{"role":"user","content":"B's prompt."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"u-b","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-b","cwd":"/x","message":{"role":"user","content":"B's prompt."}}
 
         """.write(to: sessionB, atomically: true, encoding: .utf8)
 
@@ -1512,7 +1512,7 @@ struct AppModelTests {
             #"{"type":"assistant","uuid":"\#(id)-call","timestamp":"2026-12-31T17:00:\#(String(format: "%02d", second))Z","sessionId":"live","message":{"id":"m-\#(id)","role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t-\#(id)","name":"Bash","input":{}}]}}"# + "\n"
         }
         func prompt(session: String) -> String {
-            #"{"type":"user","uuid":"prompt-\#(session)","timestamp":"2026-12-31T17:00:00Z","sessionId":"\#(session)","cwd":"/x","message":{"role":"user","content":"Go."}}"# + "\n"
+            #"{"type":"user","origin":{"kind":"human"},"uuid":"prompt-\#(session)","timestamp":"2026-12-31T17:00:00Z","sessionId":"\#(session)","cwd":"/x","message":{"role":"user","content":"Go."}}"# + "\n"
         }
         let liveURL = projectDirectory.appendingPathComponent("live.jsonl", isDirectory: false)
         try (prompt(session: "live") + reply("first", stopReason: "end_turn", second: 1))
@@ -1604,11 +1604,11 @@ struct AppModelTests {
         let sessionA = projectDirectory.appendingPathComponent("session-a.jsonl", isDirectory: false)
         let sessionB = projectDirectory.appendingPathComponent("session-b.jsonl", isDirectory: false)
         try """
-        {"type":"user","uuid":"u-a","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-a","cwd":"/x","message":{"role":"user","content":"A's prompt."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"u-a","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-a","cwd":"/x","message":{"role":"user","content":"A's prompt."}}
 
         """.write(to: sessionA, atomically: true, encoding: .utf8)
         try """
-        {"type":"user","uuid":"u-b","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-b","cwd":"/x","message":{"role":"user","content":"B's prompt."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"u-b","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-b","cwd":"/x","message":{"role":"user","content":"B's prompt."}}
 
         """.write(to: sessionB, atomically: true, encoding: .utf8)
 
@@ -1829,7 +1829,7 @@ struct AppModelTests {
         try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
 
         let initialContent = """
-        {"type":"user","uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-1","cwd":"/Users/malo/Code/demo-project","message":{"role":"user","content":"Start question."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-1","cwd":"/Users/malo/Code/demo-project","message":{"role":"user","content":"Start question."}}
 
         """
         try initialContent.write(to: transcriptURL, atomically: true, encoding: .utf8)
@@ -2330,7 +2330,7 @@ struct AppModelTests {
 
     private var initialTranscript: String {
         """
-        {"type":"user","uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-1","cwd":"/Users/malo/Code/demo-project","message":{"role":"user","content":"Please review this branch."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-1","cwd":"/Users/malo/Code/demo-project","message":{"role":"user","content":"Please review this branch."}}
         {"type":"assistant","uuid":"assistant-1","timestamp":"2026-04-17T17:00:01Z","sessionId":"session-1","message":{"role":"assistant","content":[{"type":"text","text":"Happy to."}]}}
 
         """

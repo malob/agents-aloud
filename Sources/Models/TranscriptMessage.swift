@@ -7,30 +7,10 @@ struct TranscriptMessage: Identifiable, Hashable {
     }
 
     enum Content: Hashable {
-        case literal(String)
         case plainText(String)
         case markdown(String)
 
-        // XML-ish envelopes Claude Code injects into prompts (hook
-        // notifications, slash-command metadata, etc.). Rendered verbatim
-        // because they aren't user-intended content — skipping markdown
-        // detection keeps them from getting mangled by asterisks or
-        // pipe-table heuristics further below.
-        private static let literalPrefixes = [
-            "<task-notification>",
-            "<command-message>",
-            "<command-name>",
-            "<command-args>",
-            "<local-command-caveat>",
-        ]
-
         static func detect(from text: String) -> Self {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-
-            if literalPrefixes.contains(where: { trimmed.hasPrefix($0) }) {
-                return .literal(text)
-            }
-
             if text.contains("`") ||
                 text.contains("](") ||
                 text.contains("![") ||
@@ -65,7 +45,7 @@ struct TranscriptMessage: Identifiable, Hashable {
 
         var text: String {
             switch self {
-            case let .literal(text), let .plainText(text), let .markdown(text):
+            case let .plainText(text), let .markdown(text):
                 return text
             }
         }

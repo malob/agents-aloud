@@ -524,6 +524,13 @@ Sources/
     `item_completed` event with a `delivery`, and is read from there.
   - Every rule is decided from records already on disk, so none delays speech.
 
+- **A Claude `user` record is the user's only when `origin.kind` is `human`.**
+  Background-task notices, messages from other sessions, a side session's
+  opening brief and compaction summaries use the same record type, labelled
+  otherwise or not at all; they were about a third of the "You" rows. Typed
+  slash commands are usually unlabelled, so they're recognized by their
+  `<command-name>` tag and shown as `/name args`. Test fixtures need the label.
+
 - **Prompts typed while Claude is working are `queued_command` attachments**,
   not user records. Show only those with `origin.kind == "human"`: task
   notifications and messages from other agents use the same record type, with
@@ -652,8 +659,7 @@ Sources/
   `Content` classification** (restored 2026-06-11 after the original
   perf concern — unbounded transcripts + LazyVStack re-parsing on
   scroll — was retired by the message cap and eager VStack).
-  `.literal` (Claude's XML-ish envelopes) and `.plainText` stay
-  `Text(verbatim:)`; `.markdown` renders through Textual's
+  `.plainText` stays `Text(verbatim:)`; `.markdown` renders through Textual's
   `StructuredText`. Collapsed rows height-cap + clip the markdown
   instead of using `lineLimit` — StructuredText sets `.lineLimit(nil)`
   internally because an environment line limit applies PER text

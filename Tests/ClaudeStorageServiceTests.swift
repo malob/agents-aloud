@@ -128,7 +128,7 @@ struct ClaudeStorageServiceTests {
         // The user sends a prompt — it lands in the cached window via
         // the incremental path.
         try await Task.sleep(for: .milliseconds(50))
-        try append(#"{"type":"user","uuid":"user-aborted","timestamp":"2026-04-17T17:00:02Z","sessionId":"session-1","message":{"role":"user","content":"Draft with a mistake."}}"# + "\n")
+        try append(#"{"type":"user","origin":{"kind":"human"},"uuid":"user-aborted","timestamp":"2026-04-17T17:00:02Z","sessionId":"session-1","message":{"role":"user","content":"Draft with a mistake."}}"# + "\n")
         let midMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
         #expect(midMessages.map(\.id) == ["user-1", "assistant-1", "user-aborted"])
 
@@ -137,7 +137,7 @@ struct ClaudeStorageServiceTests {
         try await Task.sleep(for: .milliseconds(50))
         try append(
             #"{"type":"user","uuid":"marker-1","timestamp":"2026-04-17T17:00:08Z","sessionId":"session-1","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"# + "\n"
-            + #"{"type":"user","uuid":"user-edited","timestamp":"2026-04-17T17:00:09Z","sessionId":"session-1","message":{"role":"user","content":"Draft, corrected."}}"# + "\n"
+            + #"{"type":"user","origin":{"kind":"human"},"uuid":"user-edited","timestamp":"2026-04-17T17:00:09Z","sessionId":"session-1","message":{"role":"user","content":"Draft, corrected."}}"# + "\n"
         )
 
         let finalMessages = try await service.loadTranscript(for: session, filterToFinalOnly: false).messages
@@ -480,7 +480,7 @@ struct ClaudeStorageServiceTests {
         try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: temporaryRoot) }
 
-        let prompt = #"{"type":"user","uuid":"prompt","timestamp":"2026-12-31T17:00:00Z","sessionId":"session-1","cwd":"/tmp/demo","message":{"role":"user","content":"Pick a color."}}"# + "\n"
+        let prompt = #"{"type":"user","origin":{"kind":"human"},"uuid":"prompt","timestamp":"2026-12-31T17:00:00Z","sessionId":"session-1","cwd":"/tmp/demo","message":{"role":"user","content":"Pick a color."}}"# + "\n"
         let leadIn = #"{"type":"assistant","uuid":"lead-in","timestamp":"2026-12-31T17:00:01Z","sessionId":"session-1","message":{"id":"m1","role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"Both would work."}]}}"# + "\n"
         let question = #"{"type":"assistant","uuid":"question","timestamp":"2026-12-31T17:00:02Z","sessionId":"session-1","message":{"id":"m1","role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t","name":"AskUserQuestion","input":{"questions":[{"question":"Red or blue?","options":[]}]}}]}}"# + "\n"
 
@@ -524,7 +524,7 @@ struct ClaudeStorageServiceTests {
         let id = "msg-\(index)"
         if role == "user" {
             return #"""
-            {"type":"user","uuid":"\#(id)","timestamp":"\#(timestamp)","sessionId":"session-1","cwd":"/tmp/demo-project","message":{"role":"user","content":"User message \#(index)."}}
+            {"type":"user","origin":{"kind":"human"},"uuid":"\#(id)","timestamp":"\#(timestamp)","sessionId":"session-1","cwd":"/tmp/demo-project","message":{"role":"user","content":"User message \#(index)."}}
             """# + "\n"
         } else {
             return #"""
@@ -547,16 +547,16 @@ struct ClaudeStorageServiceTests {
 
     private var rewrittenTranscript: String {
         """
-        {"type":"user","uuid":"user-A","timestamp":"2026-04-17T18:00:00Z","sessionId":"session-1","cwd":"/tmp/demo-project","message":{"role":"user","content":"A different first prompt after the rewind."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-A","timestamp":"2026-04-17T18:00:00Z","sessionId":"session-1","cwd":"/tmp/demo-project","message":{"role":"user","content":"A different first prompt after the rewind."}}
         {"type":"assistant","uuid":"assistant-A","timestamp":"2026-04-17T18:00:01Z","sessionId":"session-1","message":{"role":"assistant","content":[{"type":"text","text":"A different reply that takes the conversation a new direction."}]}}
-        {"type":"user","uuid":"user-B","timestamp":"2026-04-17T18:00:02Z","sessionId":"session-1","message":{"role":"user","content":"Follow-up on the new branch."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-B","timestamp":"2026-04-17T18:00:02Z","sessionId":"session-1","message":{"role":"user","content":"Follow-up on the new branch."}}
 
         """
     }
 
     private var initialTranscript: String {
         """
-        {"type":"user","uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-1","cwd":"/tmp/demo-project","message":{"role":"user","content":"Initial prompt."}}
+        {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-1","cwd":"/tmp/demo-project","message":{"role":"user","content":"Initial prompt."}}
         {"type":"assistant","uuid":"assistant-1","timestamp":"2026-04-17T17:00:01Z","sessionId":"session-1","message":{"role":"assistant","content":[{"type":"text","text":"Reply."}]}}
 
         """
@@ -666,7 +666,7 @@ struct ClaudeStorageServiceTests {
         try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: temporaryRoot) }
 
-        let quotingLine = #"{"type":"user","uuid":"user-q","timestamp":"2026-04-17T17:10:00Z","sessionId":"session-1","cwd":"/tmp/demo-project","message":{"role":"user","content":"Why does {\"type\":\"custom-title\",\"customTitle\":\"Fake name\"} not show up?"}}"# + "\n"
+        let quotingLine = #"{"type":"user","origin":{"kind":"human"},"uuid":"user-q","timestamp":"2026-04-17T17:10:00Z","sessionId":"session-1","cwd":"/tmp/demo-project","message":{"role":"user","content":"Why does {\"type\":\"custom-title\",\"customTitle\":\"Fake name\"} not show up?"}}"# + "\n"
         try (generatedTranscript(messageCount: 4) + quotingLine + aiTitleLine(title: "Auto title"))
             .write(to: transcriptURL, atomically: true, encoding: .utf8)
 
@@ -730,7 +730,7 @@ struct ClaudeStorageServiceTests {
         // distinct instant — then a 48 KB meta record that renders
         // nothing and swallows the whole default 32 KB tail window.
         var transcript = generatedTranscript(messageCount: 30)
-        transcript += #"{"type":"user","uuid":"msg-final","timestamp":"2026-04-17T17:01:00Z","sessionId":"session-1","message":{"role":"user","content":"The newest visible message."}}"#
+        transcript += #"{"type":"user","origin":{"kind":"human"},"uuid":"msg-final","timestamp":"2026-04-17T17:01:00Z","sessionId":"session-1","message":{"role":"user","content":"The newest visible message."}}"#
             + "\n"
         transcript += #"{"type":"user","isMeta":true,"message":{"role":"user","content":""#
             + String(repeating: "x", count: 48 * 1024) + "\"}}\n"
@@ -977,10 +977,10 @@ struct ClaudeStorageServiceTests {
     }
 
     private var appendedLine: String {
-        #"{"type":"user","uuid":"user-2","timestamp":"2026-04-17T17:00:02Z","sessionId":"session-1","message":{"role":"user","content":"Follow-up prompt."}}"# + "\n"
+        #"{"type":"user","origin":{"kind":"human"},"uuid":"user-2","timestamp":"2026-04-17T17:00:02Z","sessionId":"session-1","message":{"role":"user","content":"Follow-up prompt."}}"# + "\n"
     }
 
     private var secondAppendedLine: String {
-        #"{"type":"user","uuid":"user-3","timestamp":"2026-04-17T17:00:03Z","sessionId":"session-1","message":{"role":"user","content":"Another follow-up."}}"# + "\n"
+        #"{"type":"user","origin":{"kind":"human"},"uuid":"user-3","timestamp":"2026-04-17T17:00:03Z","sessionId":"session-1","message":{"role":"user","content":"Another follow-up."}}"# + "\n"
     }
 }
