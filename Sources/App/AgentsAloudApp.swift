@@ -6,7 +6,11 @@ struct AgentsAloudApp: App {
     @State private var toastPresenter = LiveSpeakToastPanelPresenter()
 
     var body: some Scene {
-        WindowGroup("Agents Aloud") {
+        // macOS saves the window's position and sidebar width under this id.
+        // Without one SwiftUI derives a name from the view's type, which changes
+        // with every modifier added here and, because it includes a memory
+        // address, with every restart of the Mac.
+        WindowGroup("Agents Aloud", id: "main") {
             ContentView(model: model)
                 .frame(minWidth: 1020, minHeight: 720)
                 .task {

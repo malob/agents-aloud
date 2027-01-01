@@ -11,6 +11,7 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             SidebarView(model: model)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 280)
         } detail: {
             detailContent
                 .overlay(alignment: .top) {
