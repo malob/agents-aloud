@@ -106,14 +106,19 @@ writes to them:
 - **Codex** — `~/.codex/sessions/` and the session index under `~/.codex/`.
 
 With the default system voice and the rewriter off, nothing leaves your
-machine. Two opt-in features send text out, and only ever the message text
-being spoken — never your files or the agents' tool output, which aren't part
-of the conversation the app shows:
+machine. Two opt-in features send message text out. Neither sends the agents'
+tool output, or files from your projects:
 
-- **ElevenLabs** sends that text to ElevenLabs to synthesize the speech.
-- **The rewriter** sends that text through the Claude or Codex CLI — i.e. to
-  the same provider already handling that agent — to produce the spoken
-  version.
+- **ElevenLabs** receives the text it speaks, including the session's name when
+  that is announced.
+- **The rewriter** runs messages through the Claude or Codex CLI, with your own
+  account. You pick one of the two for all sessions, so text can reach a company
+  that didn't write it: with Codex selected, OpenAI receives what Claude Code
+  wrote, and with Claude selected, Anthropic receives what Codex wrote.
+  Messages are sent while they wait their turn, so that they're ready in time.
+  That includes messages waiting during a pause or Hold, and ones you end up
+  skipping. Codex also adds your own `~/.codex/AGENTS.md`, if you have one, as
+  it does every time it runs.
 
 ## Status
 

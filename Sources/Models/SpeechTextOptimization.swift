@@ -5,13 +5,13 @@ import Foundation
 //
 // `off` = raw message text goes straight to TTS (markdown, code, and
 //          URLs read literally — sounds rough but zero added latency)
-// `claudeCLI` = shell out to `claude --print`; best quality, ~7s
-//               added latency per message at our shipping defaults
-//               (Sonnet, --effort medium). Needs `claude` CLI
-//               installed and authenticated.
-// `codexCLI`  = shell out to `codex exec`; comparable quality to
-//               Claude on the same task at the evaluated Luna default.
-//               Needs `codex` CLI installed and authenticated.
+// `claudeCLI` = shell out to `claude --print`. Needs the `claude` CLI
+//               installed and signed in.
+// `codexCLI`  = shell out to `codex exec`; comparable quality. Needs the
+//               `codex` CLI installed and signed in.
+//
+// Both add seconds per message, more for long ones. Timings are in
+// docs/rewriter-optimization.md.
 //
 // Apple's on-device FoundationModels framework was previously offered
 // as a `.foundationModel` option here, but the ~3B model couldn't
@@ -51,9 +51,9 @@ enum SpeechTextOptimization: String, CaseIterable, Identifiable {
         case .off:
             return "Message text is sent to the speech engine unchanged. Markdown, code blocks, and URLs will be read literally."
         case .claudeCLI:
-            return "Rewrites code blocks, tables, and structure-heavy content into speech-friendly prose. Requires the `claude` CLI installed and authenticated."
+            return "Turns code, tables, and links into prose that sounds natural. Needs the claude command, signed in. Anthropic receives messages from all your sessions, including what Codex wrote. Waiting messages are sent ahead of time, even during Hold."
         case .codexCLI:
-            return "Same shape as the Claude option, routed through OpenAI's Codex models. Requires the `codex` CLI installed and authenticated."
+            return "Turns code, tables, and links into prose that sounds natural. Needs the codex command, signed in. OpenAI receives messages from all your sessions, including what Claude Code wrote. Waiting messages are sent ahead of time, even during Hold."
         }
     }
 }
