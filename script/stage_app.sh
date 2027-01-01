@@ -123,7 +123,13 @@ stage_app() {
 </plist>
 PLIST
 
-  codesign --force --sign "$identity" --timestamp=none \
+  # Notarization needs Apple's timestamp, which takes a round trip to their
+  # server. Dev builds skip it so they can be made offline.
+  local timestamp="--timestamp=none"
+  if [[ "$identity" == "Developer ID Application:"* ]]; then
+    timestamp="--timestamp"
+  fi
+  codesign --force --sign "$identity" "$timestamp" \
     --options=runtime "$app_bundle" >/dev/null
   if [[ "$identity" == "-" ]]; then
     echo "Signed: ad-hoc (no identity)"

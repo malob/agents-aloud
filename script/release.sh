@@ -4,19 +4,23 @@ set -euo pipefail
 # Build a distributable AgentsAloud.app and optionally publish it as a
 # GitHub release.
 #
-# The app is ad-hoc signed but NOT notarized: notarizing requires the
-# paid Apple Developer Program, so the first launch on another Mac is
-# blocked by Gatekeeper until the user clears the quarantine flag (the
-# Install section of README.md walks through it). An Apple Development
-# cert is no help here -- it isn't a distribution identity -- so ad-hoc
-# keeps the artifact reproducible and machine-independent.
+# The app is signed with a Developer ID certificate and notarized by Apple,
+# so it opens on other Macs without a Gatekeeper block. That takes two
+# one-time steps on the Mac that makes the release:
+#   1. Create a "Developer ID Application" certificate (Xcode > Settings >
+#      Accounts > Manage Certificates). Needs the paid Developer Program.
+#   2. Save a login for the notary service in the Keychain:
+#        xcrun notarytool store-credentials agents-aloud --team-id <team>
+# Without the certificate this still builds, ad-hoc signed, to test the
+# packaging. Such a build can't be published.
 #
 # Usage:
-#   script/release.sh [version]             build + sign + zip into
-#                                            dist/release/
+#   script/release.sh [version]             build + sign + notarize + zip
+#                                            into dist/release/
 #   script/release.sh [version] --publish   also tag, push, and create
 #                                            the GitHub release
-# version defaults to 0.1.0.
+# version defaults to 0.1.0. NOTARY_PROFILE names a login saved under
+# another name.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=script/stage_app.sh
@@ -40,8 +44,27 @@ done
 
 TAG="v$VERSION"
 ZIP="$DIST_DIR/$APP_NAME-$VERSION.zip"
+NOTARY_PROFILE="${NOTARY_PROFILE:-agents-aloud}"
 
-# Everything that could stop a publish is checked before the build.
+IDENTITY="$(
+  security find-identity -p codesigning -v \
+    | awk -F'"' '/"Developer ID Application:/ {print $2; exit}'
+)"
+
+# Everything that could stop a release is checked before the build.
+if [[ -n "$IDENTITY" ]]; then
+  if ! xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null; then
+    echo "Can't log in to Apple's notary service; see the top of this script." >&2
+    exit 1
+  fi
+elif [[ "$PUBLISH" -eq 1 ]]; then
+  echo "No Developer ID Application certificate; see the top of this script." >&2
+  exit 1
+else
+  echo "Warning: no Developer ID Application certificate, so this build is ad-hoc" >&2
+  echo "  signed and not notarized. Other Macs will refuse to open it." >&2
+fi
+
 if [[ "$PUBLISH" -eq 1 ]]; then
   command -v gh >/dev/null || { echo "gh CLI not found." >&2; exit 1; }
   gh auth status >/dev/null 2>&1 || { echo "gh is not authenticated (run: gh auth login)." >&2; exit 1; }
@@ -72,22 +95,53 @@ if [[ "$PUBLISH" -eq 1 ]]; then
   fi
 fi
 
-stage_app release "$DIST_DIR" "-" "$VERSION"
-
-mkdir -p "$DIST_DIR"
-rm -f "$ZIP"
 # ditto keeps the bundle layout and symlinks that a plain `zip` mangles.
 # Extended attributes stay out: they become `._*` files for anyone who
 # unpacks with `unzip`, and stray files break the code signature.
-ditto -c -k --norsrc --noextattr --keepParent "$STAGED_APP_BUNDLE" "$ZIP"
+zip_app() {
+  rm -f "$ZIP"
+  ditto -c -k --norsrc --noextattr --keepParent "$STAGED_APP_BUNDLE" "$ZIP"
+}
 
+# Has Apple check the zipped app, then attaches the approval to the app itself
+# so it also opens on a Mac that is offline.
+notarize_app() {
+  local result id status
+  echo "Waiting for Apple to notarize the app (usually a few minutes)..."
+  # The verdict is in the output: a rejected app is not a failed command.
+  result="$(xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" \
+    --wait --timeout 30m --output-format json)"
+  id="$(plutil -extract id raw -o - - <<<"$result")"
+  status="$(plutil -extract status raw -o - - <<<"$result")"
+  if [[ "$status" != "Accepted" ]]; then
+    echo "Not notarized; Apple answered: $status" >&2
+    xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2 || true
+    return 1
+  fi
+  xcrun stapler staple -q "$STAGED_APP_BUNDLE"
+}
+
+mkdir -p "$DIST_DIR"
+stage_app release "$DIST_DIR" "${IDENTITY:--}" "$VERSION"
+zip_app
+if [[ -n "$IDENTITY" ]]; then
+  notarize_app
+  zip_app
+fi
+
+# Check what people will actually get: the app as it comes out of the zip.
 CHECK_DIR="$(mktemp -d)"
 trap 'rm -rf "$CHECK_DIR"' EXIT
 /usr/bin/unzip -q "$ZIP" -d "$CHECK_DIR"
 codesign --verify --deep --strict "$CHECK_DIR/$APP_NAME.app"
+if [[ -n "$IDENTITY" ]]; then
+  xcrun stapler validate -q "$CHECK_DIR/$APP_NAME.app"
+  spctl --assess --type execute "$CHECK_DIR/$APP_NAME.app"
+  echo "Notarized, and accepted by Gatekeeper."
+fi
 echo "Packaged: $ZIP ($(du -h "$ZIP" | cut -f1))"
 
-# Release notes. Quoted heredoc so the backticked code fences stay
+# Release notes. Quoted heredoc so the backticks stay
 # literal; no version interpolation needed (the asset is right below).
 NOTES="$(cat <<'NOTES_EOF'
 macOS app that reads your Claude Code and Codex sessions aloud.
@@ -95,27 +149,11 @@ macOS app that reads your Claude Code and Codex sessions aloud.
 ## Install
 
 Download the `.zip` below, unzip it, and move **AgentsAloud.app** into
-your Applications folder.
+your Applications folder. It is signed and notarized by Apple, so it opens
+like any other app.
 
-The app is ad-hoc signed and **not notarized** (a free personal project
-with no paid Apple Developer account), so macOS Gatekeeper blocks it on first
-launch. Clear that block once, either way.
-
-**Terminal (always works):**
-
-```sh
-xattr -dr com.apple.quarantine /Applications/AgentsAloud.app
-open /Applications/AgentsAloud.app
-```
-
-**System Settings:** double-click the app and dismiss the warning, then
-open System Settings → Privacy & Security, scroll to the Security
-section, and click "Open Anyway" next to AgentsAloud. If macOS instead
-says the app is "damaged," that button isn't offered for an unnotarized
-app — use the Terminal command above.
-
-Requires an Apple silicon Mac with macOS 26 (Tahoe) or later. Prefer to build it yourself? See the
-README.
+Requires an Apple silicon Mac with macOS 26 (Tahoe) or later. Prefer to
+build it yourself? See the README.
 NOTES_EOF
 )"
 
