@@ -325,7 +325,15 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             Self.logger.error(
                 "claude CLI exited \(process.terminationStatus, privacy: .public): \(stderrString, privacy: .public)"
             )
-            return failed(didTimeOut.withLock { $0 } ? "Claude took too long." : "Claude exited with an error (status \(process.terminationStatus)).")
+            if didTimeOut.withLock({ $0 }) { return failed("Claude took too long.") }
+            // `--print` explains a failure on stdout, where the rewrite would be:
+            // "Not logged in · Please run /login", a usage limit, a refusal.
+            let explanation = String(decoding: output, as: UTF8.self)
+                .replacingOccurrences(of: "API Error: ", with: "")
+            return failed(
+                RewriterCLI.shortReason(explanation).map { "Claude says “\($0)”" }
+                    ?? "Claude exited with an error (status \(process.terminationStatus))."
+            )
         }
 
         guard let text = String(data: output, encoding: .utf8) else {

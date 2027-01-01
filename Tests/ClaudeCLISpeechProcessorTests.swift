@@ -170,6 +170,25 @@ struct ClaudeCLISpeechProcessorTests {
         }
     }
 
+    // `claude --print` explains its failures on stdout, where the rewrite would be.
+    @Test(arguments: [
+        (
+            printed: "Not logged in · Please run /login",
+            failure: "Claude says “Not logged in · Please run /login”"
+        ),
+        (
+            printed: "API Error: Can’t reach the API server\n\nMore detail.",
+            failure: "Claude says “Can’t reach the API server”"
+        ),
+        (printed: "", failure: "Claude exited with an error (status 3)."),
+    ])
+    func failuresGiveClaudesOwnReason(printed: String, failure: String) async throws {
+        try await withFakeCLI("cat > /dev/null; printf '%s' '\(printed)'; exit 3") { scriptURL in
+            let rewrite = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL }).rewrite(text: "source")
+            #expect(rewrite == SpeechRewrite(text: "source", failure: failure))
+        }
+    }
+
     // MARK: - Children that misbehave
 
     private func withFakeCLI(

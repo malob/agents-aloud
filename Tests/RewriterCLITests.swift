@@ -28,4 +28,14 @@ struct RewriterCLITests {
     func slowerEffortsKeepTheFullMinute(effort: String?) {
         #expect(RewriterCLI.timeLimit(characterCount: 300, effort: effort) == 60)
     }
+
+    @Test
+    func longReasonsAreCutAtAWord() throws {
+        #expect(RewriterCLI.shortReason("  Usage limit reached.\nResets at 3.") == "Usage limit reached.")
+        #expect(RewriterCLI.shortReason(" \n ") == nil)
+
+        let short = try #require(RewriterCLI.shortReason(String(repeating: "overloaded ", count: 40)))
+        #expect(short.count <= 121)
+        #expect(short.hasSuffix("overloaded…"))
+    }
 }

@@ -938,7 +938,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         guard let message = message?.trimmedNonEmpty else { return "Codex reported an error." }
         let body = try? JSONSerialization.jsonObject(with: Data(message.utf8)) as? [String: Any]
         let detail = (body?["error"] as? [String: Any])?["message"] as? String
-        return String((detail ?? message).prefix(200))
+        return RewriterCLI.shortReason(detail ?? message) ?? "Codex reported an error."
     }
 
     // "Reconnecting... 2/5 (unexpected status 503 Service Unavailable: …, url: …)"
@@ -947,7 +947,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         guard let message, let start = message.firstIndex(of: "("), let end = message.lastIndex(of: ")"),
               start < end else { return "Codex lost its connection." }
         let detail = message[message.index(after: start)..<end].components(separatedBy: ", url: ")[0]
-        return "Codex lost its connection: \(detail.prefix(160))"
+        return RewriterCLI.shortReason("Codex lost its connection: \(detail)") ?? "Codex lost its connection."
     }
 
     private static func readOutputFile(_ url: URL) -> String? {

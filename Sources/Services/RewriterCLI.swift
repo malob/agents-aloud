@@ -20,4 +20,15 @@ enum RewriterCLI {
             return 60
         }
     }
+
+    // A CLI's own explanation, cut down to what fits a notice: its first line,
+    // or as much of that as the notice's four lines hold.
+    static func shortReason(_ text: String) -> String? {
+        let maximumLength = 120
+        guard let line = text.trimmedNonEmpty?.split(whereSeparator: \.isNewline).first else { return nil }
+        guard line.count > maximumLength else { return String(line).trimmedNonEmpty }
+        let start = line.prefix(maximumLength)
+        let lastSpace = start.lastIndex(of: " ") ?? start.endIndex
+        return start[..<lastSpace] + "…"
+    }
 }
