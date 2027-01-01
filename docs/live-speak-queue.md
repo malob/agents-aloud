@@ -38,11 +38,26 @@ completion does not lock playback position. For example, a ready B message
 still waits behind a newly arrived A message while A owns the run.
 
 Keep preparing other sessions while the chosen session has no pending
-rewrite; this can usefully overlap B's rewrite with A's audio. If a new A
-message arrives during B's rewrite, finish and retain B's result, then
-prioritize A's pending work. Never cancel a rewrite simply to reorder work.
-Only explicit removal, Stop, or another existing cancellation operation
-should discard an in-flight item's work.
+rewrite; this can usefully overlap B's rewrite with A's audio. Never cancel a
+rewrite simply to reorder work. Only explicit removal, Stop, or another
+existing cancellation operation should discard an in-flight item's work.
+
+Rewrites run one at a time, with one exception: the message that should play
+next doesn't wait behind another message's rewrite. If it is still pending, it
+gets a second one alongside. That covers a new A message arriving during B's
+rewrite, and a click on Speak during any rewrite; both used to cost the length
+of that rewrite in silence. Held messages aren't about to play, so they never
+start a second one. There are never more than two: each is a separate CLI
+process, and everything behind the next message has time.
+
+A run of failed rewrites gets one notice, counted in the order they finish.
+Rewrites still running when the user switches rewriters are used, but neither
+reported nor counted.
+
+Measured on 2027-01-01 with a 245-character message clicked 0.3 s into the
+rewrite of a 449-character one, median of five: the click waited 3.3 s before
+and 1.4 s after with Claude Sonnet, 7.0 s and 3.1 s with GPT-6 Luna. Two at
+once took no longer each than one alone.
 
 ## User controls
 

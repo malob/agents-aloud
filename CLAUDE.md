@@ -351,8 +351,9 @@ Sources/
   - Pending rewrites follow the same session priority as playback, with
     manual requests first. When the chosen session has no pending rewrite,
     prepare other sessions opportunistically while its audio plays. Never
-    cancel an in-flight rewrite merely because priorities changed; retain
-    its result and select the highest-priority pending item next.
+    cancel an in-flight rewrite merely because priorities changed. Instead, the
+    message that should play next gets a second rewrite alongside it, so a
+    click on Speak doesn't wait out someone else's. Never more than two.
   - Manual Speak requests are FIFO, ahead of queued auto work, without
     interrupting current audio. Speak from Here remains an ordered manual
     sequence; overlapping auto items become manual without losing their

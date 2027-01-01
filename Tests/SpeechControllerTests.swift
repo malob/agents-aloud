@@ -185,12 +185,12 @@ struct SpeechControllerTests {
         controller.insertManual(messageID: "manual-1", sourceText: "Manual", sessionID: "s")
         #expect(controller.queue.map(\.id) == ["manual-1", "auto-1"])
 
-        // Rewriter is still working on auto-1 — no new process() call
-        // was issued for manual-1, and auto-1's rewrite wasn't cancelled.
-        #expect(processor.pendingCount == 1)
+        // manual-1 gets a rewrite of its own, and auto-1's carries on. That
+        // one being done first doesn't put it ahead.
+        try await waitUntil { processor.pendingCount == 2 }
         #expect(controller.status(for: "auto-1") == .rewriting)
         processor.releaseNext()
-        try await waitUntil { processor.invocationCount == 2 }
+        try await waitUntil { controller.status(for: "auto-1") != .rewriting }
         #expect(controller.currentMessageID == nil)
         #expect(controller.queue.last?.readyText == "Auto [processed]")
         processor.releaseNext()
