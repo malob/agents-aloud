@@ -14,8 +14,8 @@ enum PerfLog {
         return try body()
     }
 
-    // Async overload — body can `await` (e.g. iterate a `URL.lines`
-    // AsyncSequence). Same elapsed-ms log shape as the sync version.
+    // Async overload — body can `await`. Same elapsed-ms log shape as
+    // the sync version.
     //
     // The `isolation: #isolation` parameter inherits the caller's
     // actor isolation, which lets us pass body closures that capture

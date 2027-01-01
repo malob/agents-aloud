@@ -105,15 +105,9 @@ struct ClaudeTranscriptParserTests {
     }
 
     @Test
-    func summarizeTranscriptPrefersCustomTitleOverAIAndMetadata() {
+    func summarizeTranscriptPrefersCustomTitleOverAI() {
         let fileURL = URL(fileURLWithPath: "/tmp/project/session-123.jsonl")
         let modifiedAt = Date(timeIntervalSince1970: 1_713_374_400)
-        var metadataIndex = ProjectMetadataIndex()
-        metadataIndex.merge(
-            SessionMetadata(summary: "Metadata Title", source: .sessionCache),
-            forFilePath: fileURL.path,
-            sessionID: "session-123"
-        )
         let rawTranscript = """
         {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-123","cwd":"/Users/malo/Code/project","message":{"role":"user","content":"Please review this branch."}}
         {"type":"ai-title","sessionId":"session-123","aiTitle":"AI Title"}
@@ -123,40 +117,13 @@ struct ClaudeTranscriptParserTests {
         let summary = ClaudeTranscriptParser.summarizeTranscript(
             rawTranscript,
             fileURL: fileURL,
-            modifiedAt: modifiedAt,
-            projectMetadataIndex: metadataIndex
+            modifiedAt: modifiedAt
         )
 
         #expect(summary != nil)
         #expect(summary?.id == "session-123")
         #expect(summary?.summary == "Custom Title")
-        #expect(summary?.firstPrompt == "Please review this branch.")
         #expect(summary?.projectPath == "/Users/malo/Code/project")
-    }
-
-    @Test
-    func summarizeTranscriptFallsBackToMetadataSummaryBeforePrompt() {
-        let fileURL = URL(fileURLWithPath: "/tmp/project/session-123.jsonl")
-        let modifiedAt = Date(timeIntervalSince1970: 1_713_374_400)
-        var metadataIndex = ProjectMetadataIndex()
-        metadataIndex.merge(
-            SessionMetadata(summary: "Metadata Title", source: .sessionsIndex),
-            forFilePath: fileURL.path,
-            sessionID: "session-123"
-        )
-        let rawTranscript = """
-        {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-123","message":{"role":"user","content":"Prompt title should lose to metadata."}}
-        """
-
-        let summary = ClaudeTranscriptParser.summarizeTranscript(
-            rawTranscript,
-            fileURL: fileURL,
-            modifiedAt: modifiedAt,
-            projectMetadataIndex: metadataIndex
-        )
-
-        #expect(summary?.summary == "Metadata Title")
-        #expect(summary?.firstPrompt == "Prompt title should lose to metadata.")
     }
 
     @Test
@@ -167,11 +134,9 @@ struct ClaudeTranscriptParserTests {
             {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:01Z","sessionId":"session-123","message":{"role":"user","content":"Real first prompt"}}
             """,
             fileURL: URL(fileURLWithPath: "/tmp/project/session-123.jsonl"),
-            modifiedAt: Date(timeIntervalSince1970: 1_713_374_400),
-            projectMetadataIndex: ProjectMetadataIndex()
+            modifiedAt: Date(timeIntervalSince1970: 1_713_374_400)
         )
 
-        #expect(summary?.firstPrompt == "Real first prompt")
         #expect(summary?.summary == "Real first prompt")
     }
 
@@ -194,8 +159,7 @@ struct ClaudeTranscriptParserTests {
             return ClaudeTranscriptParser.summarizeTranscript(
                 (lines + [reply]).joined(separator: "\n"),
                 fileURL: URL(fileURLWithPath: "/tmp/-Users-demo-project/session-123.jsonl"),
-                modifiedAt: Date(timeIntervalSince1970: 1_713_374_400),
-                projectMetadataIndex: ProjectMetadataIndex()
+                modifiedAt: Date(timeIntervalSince1970: 1_713_374_400)
             )?.summary
         }
         let command = "<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>main</command-args>"
@@ -217,8 +181,7 @@ struct ClaudeTranscriptParserTests {
             {"type":"user","origin":{"kind":"human"},"uuid":"user-1","timestamp":"2026-04-17T17:00:00Z","sessionId":"session-123","message":{"role":"user","content":"\(longPrompt)"}}
             """,
             fileURL: URL(fileURLWithPath: "/tmp/my-project/session-123.jsonl"),
-            modifiedAt: Date(timeIntervalSince1970: 1_713_374_400),
-            projectMetadataIndex: ProjectMetadataIndex()
+            modifiedAt: Date(timeIntervalSince1970: 1_713_374_400)
         )
 
         #expect(summary?.projectPath == "my-project")
@@ -239,8 +202,7 @@ struct ClaudeTranscriptParserTests {
         let summary = ClaudeTranscriptParser.summarizeTranscript(
             rawTranscript,
             fileURL: URL(fileURLWithPath: "/tmp/project/session-123.jsonl"),
-            modifiedAt: Date(timeIntervalSince1970: 1_713_374_400),
-            projectMetadataIndex: ProjectMetadataIndex()
+            modifiedAt: Date(timeIntervalSince1970: 1_713_374_400)
         )
 
         #expect(summary == nil)
@@ -267,14 +229,13 @@ struct ClaudeTranscriptParserTests {
         let summary = ClaudeTranscriptParser.summarizeTranscript(
             rawTranscript,
             fileURL: URL(fileURLWithPath: "/tmp/project/session-123.jsonl"),
-            modifiedAt: fileModifiedAt,
-            projectMetadataIndex: ProjectMetadataIndex()
+            modifiedAt: fileModifiedAt
         )
 
         #expect(summary?.lastActivityAt == lastRealTurn)
         #expect(summary?.activityTimestamp == lastRealTurn)
-        // modifiedAt keeps mtime semantics — the summary cache key and
-        // the walk's recency window both depend on it.
+        // modifiedAt keeps mtime semantics — the summary cache is keyed
+        // on it.
         #expect(summary?.modifiedAt == fileModifiedAt)
     }
 
@@ -290,7 +251,6 @@ struct ClaudeTranscriptParserTests {
         let summary = SessionSummary(
             id: "session-123",
             summary: "New session",
-            firstPrompt: nil,
             modifiedAt: modifiedAt,
             projectPath: "/tmp/project",
             transcriptURL: URL(fileURLWithPath: "/tmp/project/session-123.jsonl")
@@ -312,8 +272,7 @@ struct ClaudeTranscriptParserTests {
         let summary = ClaudeTranscriptParser.summarizeTranscript(
             rawTranscript,
             fileURL: URL(fileURLWithPath: "/tmp/project/session-123.jsonl"),
-            modifiedAt: Date(timeIntervalSince1970: 1_713_374_400),
-            projectMetadataIndex: ProjectMetadataIndex()
+            modifiedAt: Date(timeIntervalSince1970: 1_713_374_400)
         )
 
         #expect(summary != nil)

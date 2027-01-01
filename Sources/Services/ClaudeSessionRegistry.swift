@@ -71,18 +71,19 @@ final class ClaudeSessionRegistry: Sendable {
         self.waitBeforeRereading = waitBeforeRereading
     }
 
-    // Returns nil when the registry directory doesn't exist — the
-    // signal that this claude version doesn't maintain one and the
-    // caller should fall back to the transcript-walk source. An
-    // existing-but-empty directory returns [] and means exactly what
-    // it says: nothing is running.
-    func loadLiveSessions() -> [LiveClaudeSession]? {
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return nil
+    // No registry directory means Claude Code isn't installed or has never run,
+    // so nothing is running. Any other failure throws: the caller then keeps
+    // the sessions it last had.
+    func loadLiveSessions() throws -> [LiveClaudeSession] {
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
         }
 
         var sessions: [LiveClaudeSession] = []

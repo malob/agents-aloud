@@ -7,7 +7,6 @@ actor ClaudeStorageService {
     private let projectsRoot: URL
     private var sessionSummaryCache: [String: CachedSessionSummary] = [:]
     private var transcriptCache: [String: CachedTranscript] = [:]
-    private var projectMetadataCache: [String: CachedProjectMetadata] = [:]
     private var customTitleScanStates: [String: CustomTitleScanState] = [:]
 
     init(
@@ -18,90 +17,22 @@ actor ClaudeStorageService {
         self.projectsRoot = projectsRoot
     }
 
-    // Load sessions whose transcript files were modified after `since`.
-    // If fewer than `minimumCount` sessions qualify, also include enough of
-    // the next-most-recent sessions (regardless of age) to reach that floor —
-    // so the sidebar never looks empty just because the user hasn't used
-    // Claude Code in the last day.
+    // Summarize exactly the running sessions. The transcript path is
+    // constructed from the registry's cwd + sessionID; a session whose
+    // JSONL doesn't exist yet (brand-new, nothing said) still gets a
+    // placeholder summary so it appears in the sidebar immediately.
     //
-    // Tests pass `since: .distantPast` to load everything they wrote.
-    func loadSessions(
-        since: Date = .distantPast,
-        minimumCount: Int = 5
-    ) async throws -> [SessionSummary] {
-        try await PerfLog.time("Storage.loadSessions") {
-            try await _loadSessions(since: since, minimumCount: minimumCount)
-        }
-    }
-
-    // NB: This runs sequentially by design. An earlier version fanned out the
+    // NB: One after another by design. An earlier version fanned out the
     // per-session summarize work over a `withThrowingTaskGroup` so cold-start
     // could use multiple cores, but under measurement that REGRESSED wall time
     // by 2-4x on Apple Silicon — each task's individual runtime ballooned
     // 20-50x under any concurrency level (cap=1..10 all tested). Root cause
     // appears to be memory-allocator / Foundation contention when many threads
     // churn through JSON decoder instances, ISO8601DateFormatter construction,
-    // and per-line small-object allocation simultaneously. Sequential
-    // cold-start is fast enough now that we're only loading a 24-hour window
-    // (typically a handful of sessions) plus a floor for the empty-state case.
-    // If this ever becomes a bottleneck the right fix is probably an
-    // incremental / streaming parser that allocates less per line, not
-    // parallelization.
-    private func _loadSessions(since: Date, minimumCount: Int) async throws -> [SessionSummary] {
-        let sortedCandidates = try enumerateCandidates()  // sorted mtime desc
-
-        // Walk-until-enough policy:
-        //  - Always process everything within the `since` window
-        //    (whatever valid summaries those produce).
-        //  - If the valid count ends up below `minimumCount`, keep
-        //    walking past the window into older candidates until
-        //    the floor is met or we run out.
-        //
-        // We deliberately do NOT precompute a target from a count of
-        // raw within-window candidates — a burst of ai-title-only
-        // artifacts from the CLI rewriter could make `withinWindow`
-        // much larger than the number of real sessions there, then
-        // force the loop to walk far into old history making up the
-        // difference. Instead, the stop condition reads the accreted
-        // `sessions.count` directly against `minimumCount`.
-        var sessions: [SessionSummary] = []
-        var walkedPaths: [String] = []
-        for candidate in sortedCandidates {
-            let withinWindow = candidate.modifiedAt >= since
-            // Stop once we're outside the window AND we've collected
-            // enough valid sessions for the floor.
-            if !withinWindow && sessions.count >= minimumCount {
-                break
-            }
-            walkedPaths.append(candidate.url.path)
-
-            if let summary = try await cachedOrComputedSummary(for: candidate) {
-                sessions.append(summary)
-            }
-            // nil = artifact — walk past it
-        }
-
-        let validPaths = Set(walkedPaths)
-        let validProjectPaths = Set(walkedPaths.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path })
-        sessionSummaryCache = sessionSummaryCache.filter { validPaths.contains($0.key) }
-        transcriptCache = transcriptCache.filter { validPaths.contains($0.key) }
-        projectMetadataCache = projectMetadataCache.filter { validProjectPaths.contains($0.key) }
-        customTitleScanStates = customTitleScanStates.filter { validPaths.contains($0.key) }
-
-        return sessions
-    }
-
-    // Live-registry path: summarize exactly the running sessions —
-    // no directory walking, no recency window. The transcript path is
-    // constructed from the registry's cwd + sessionID; a session whose
-    // JSONL doesn't exist yet (brand-new, nothing said) still gets a
-    // placeholder summary so it appears in the sidebar immediately.
-    // Summary-cache entries are shared with the walk path (the cache
-    // stores base summaries; live name/liveness overrides are applied
-    // after retrieval) and deliberately NOT evicted here — live mode
-    // sees only a handful of paths per refresh, and evicting to that
-    // set would cold-start the walk fallback.
-    func loadSessions(live liveSessions: [LiveClaudeSession]) async throws -> [SessionSummary] {
+    // and per-line small-object allocation simultaneously. If this ever
+    // becomes a bottleneck the right fix is probably an incremental /
+    // streaming parser that allocates less per line, not parallelization.
+    func loadSessions(live liveSessions: [LiveClaudeSession]) async -> [SessionSummary] {
         await PerfLog.time("Storage.loadSessionsLive") {
             var summaries: [SessionSummary] = []
             for live in liveSessions {
@@ -116,6 +47,12 @@ actor ClaudeStorageService {
                     summaries.append(fallbackSummary(for: live))
                 }
             }
+
+            let runningPaths = Set(summaries.map(\.transcriptURL.path))
+            sessionSummaryCache = sessionSummaryCache.filter { runningPaths.contains($0.key) }
+            transcriptCache = transcriptCache.filter { runningPaths.contains($0.key) }
+            customTitleScanStates = customTitleScanStates.filter { runningPaths.contains($0.key) }
+
             return summaries.sorted {
                 ($0.modifiedAt ?? .distantPast) > ($1.modifiedAt ?? .distantPast)
             }
@@ -130,7 +67,6 @@ actor ClaudeStorageService {
         return SessionSummary(
             id: live.sessionID,
             summary: live.name ?? cached?.summary ?? "New session",
-            firstPrompt: cached?.firstPrompt,
             modifiedAt: cached?.modifiedAt ?? live.startedAt,
             lastActivityAt: cached?.lastActivityAt,
             projectPath: cached?.projectPath ?? live.cwd,
@@ -168,7 +104,6 @@ actor ClaudeStorageService {
             return SessionSummary(
                 id: live.sessionID,
                 summary: live.name ?? "New session",
-                firstPrompt: nil,
                 modifiedAt: live.startedAt,
                 projectPath: live.cwd,
                 transcriptURL: expectedURL,
@@ -177,15 +112,15 @@ actor ClaudeStorageService {
         }
 
         let modifiedAt = fileModificationDate(for: transcriptURL) ?? live.startedAt
-        let candidate = TranscriptCandidate(url: transcriptURL, modifiedAt: modifiedAt)
-        guard let summary = try await cachedOrComputedSummary(for: candidate) else {
-            // The artifact filter rejected the file's content (e.g.
-            // nothing speakable yet) — but a live session is never an
-            // artifact; placeholder until real content lands.
+        guard let summary = try await cachedOrComputedSummary(
+            for: transcriptURL,
+            modifiedAt: modifiedAt,
+            needsTitle: live.name == nil
+        ) else {
+            // Nothing said yet: a placeholder until real content lands.
             return SessionSummary(
                 id: live.sessionID,
                 summary: live.name ?? "New session",
-                firstPrompt: nil,
                 modifiedAt: modifiedAt,
                 projectPath: live.cwd,
                 transcriptURL: transcriptURL,
@@ -197,7 +132,6 @@ actor ClaudeStorageService {
             source: summary.source,
             id: summary.id,
             summary: live.name ?? summary.summary,
-            firstPrompt: summary.firstPrompt,
             modifiedAt: summary.modifiedAt,
             lastActivityAt: summary.lastActivityAt,
             projectPath: summary.projectPath,
@@ -231,119 +165,59 @@ actor ClaudeStorageService {
         return nil
     }
 
-    // Shared summary lookup for the walk and live paths: cache hit
-    // keyed on (transcript mtime, project metadata mtimes), else a
-    // fresh head+tail summarize. Returns nil for artifact files (the
-    // ai-title-only JSONLs the CLI rewriter leaves behind).
-    private func cachedOrComputedSummary(for candidate: TranscriptCandidate) async throws -> SessionSummary? {
-        let projectURL = candidate.url.deletingLastPathComponent()
-        let sessionCacheModifiedAt = fileModificationDate(
-            for: projectURL.appendingPathComponent(".session_cache.json", isDirectory: false)
-        )
-        let sessionsIndexModifiedAt = fileModificationDate(
-            for: projectURL.appendingPathComponent("sessions-index.json", isDirectory: false)
-        )
-
-        if let cached = sessionSummaryCache[candidate.url.path],
-           cached.modifiedAt == candidate.modifiedAt,
-           cached.sessionCacheModifiedAt == sessionCacheModifiedAt,
-           cached.sessionsIndexModifiedAt == sessionsIndexModifiedAt {
+    // The summary from last time if the transcript's mtime hasn't moved, else
+    // a fresh head+tail summarize. Nil when the file holds no messages yet.
+    // `needsTitle` is false when the registry already names the session, which
+    // always wins over anything in the transcript.
+    private func cachedOrComputedSummary(
+        for url: URL,
+        modifiedAt: Date,
+        needsTitle: Bool
+    ) async throws -> SessionSummary? {
+        if let cached = sessionSummaryCache[url.path],
+           cached.modifiedAt == modifiedAt,
+           cached.titleWasScanned || !needsTitle {
             return cached.summary
         }
 
-        let metadata = try loadProjectMetadataIndex(for: projectURL)
         // Deep title scan runs only on summary-cache misses (an
         // unchanged file can't have grown a rename) and is incremental:
         // full file once per session per launch, then only appended
         // bytes. See TranscriptCustomTitleScanner for why the head+tail
         // window alone misses dormant-session renames. A scan I/O
         // failure keeps the previous state (its checkpoint never
-        // advanced) AND skips the summary cache below, so the very next
-        // refresh retries the same byte range instead of pinning a
+        // advanced) and leaves the summary marked unscanned, so the very
+        // next refresh retries the same byte range instead of pinning a
         // titleless summary under the current mtime.
-        var scanSucceeded = true
-        let scanState: CustomTitleScanState
-        do {
-            scanState = try PerfLog.time("Storage.customTitleScan") {
-                try TranscriptCustomTitleScanner.scan(
-                    url: candidate.url,
-                    resumingFrom: customTitleScanStates[candidate.url.path]
+        var titleWasScanned = false
+        if needsTitle {
+            do {
+                customTitleScanStates[url.path] = try PerfLog.time("Storage.customTitleScan") {
+                    try TranscriptCustomTitleScanner.scan(
+                        url: url,
+                        resumingFrom: customTitleScanStates[url.path]
+                    )
+                }
+                titleWasScanned = true
+            } catch {
+                logger.error(
+                    "Custom-title scan failed for \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)"
                 )
             }
-            customTitleScanStates[candidate.url.path] = scanState
-        } catch {
-            scanSucceeded = false
-            scanState = customTitleScanStates[candidate.url.path] ?? CustomTitleScanState()
-            logger.error(
-                "Custom-title scan failed for \(candidate.url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)"
-            )
         }
         guard let summary = try await Self.summarize(
-            candidate: candidate,
-            metadata: metadata,
-            deepScannedCustomTitle: scanState.latestCustomTitle
+            url: url,
+            modifiedAt: modifiedAt,
+            deepScannedCustomTitle: customTitleScanStates[url.path]?.latestCustomTitle
         ) else {
             return nil
         }
-        if scanSucceeded {
-            sessionSummaryCache[candidate.url.path] = CachedSessionSummary(
-                modifiedAt: candidate.modifiedAt,
-                sessionCacheModifiedAt: sessionCacheModifiedAt,
-                sessionsIndexModifiedAt: sessionsIndexModifiedAt,
-                summary: summary
-            )
-        }
+        sessionSummaryCache[url.path] = CachedSessionSummary(
+            modifiedAt: modifiedAt,
+            titleWasScanned: titleWasScanned,
+            summary: summary
+        )
         return summary
-    }
-
-    private func enumerateCandidates() throws -> [TranscriptCandidate] {
-        let projectURLs: [URL]
-        do {
-            projectURLs = try fileManager.contentsOfDirectory(
-                at: projectsRoot,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsSubdirectoryDescendants]
-            )
-        } catch CocoaError.fileReadNoSuchFile {
-            // No Claude Code on this Mac, or never used. Any other failure
-            // must throw: the caller keeps its known sessions only then.
-            return []
-        }
-
-        var transcriptCandidates: [TranscriptCandidate] = []
-
-        for projectURL in projectURLs {
-            do {
-                let values = try projectURL.resourceValues(forKeys: [.isDirectoryKey])
-                guard values.isDirectory == true else {
-                    continue
-                }
-
-                let childURLs = try fileManager.contentsOfDirectory(
-                    at: projectURL,
-                    includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
-                    options: [.skipsHiddenFiles]
-                )
-
-                for childURL in childURLs where childURL.pathExtension == "jsonl" {
-                    let childValues = try childURL.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey])
-                    guard childValues.isRegularFile == true else {
-                        continue
-                    }
-
-                    transcriptCandidates.append(TranscriptCandidate(
-                        url: childURL,
-                        modifiedAt: childValues.contentModificationDate ?? .distantPast
-                    ))
-                }
-            } catch {
-                logger.error(
-                    "Skipping project directory \(projectURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
-                )
-            }
-        }
-
-        return transcriptCandidates.sorted { $0.modifiedAt > $1.modifiedAt }
     }
 
     // Per-file summarize work. Reads only a head chunk + a tail
@@ -380,8 +254,8 @@ actor ClaudeStorageService {
     private static let summaryTailMaxBytes = 32 * 1024
 
     private nonisolated static func summarize(
-        candidate: TranscriptCandidate,
-        metadata: ProjectMetadataIndex,
+        url: URL,
+        modifiedAt: Date,
         deepScannedCustomTitle: String?
     ) async throws -> SessionSummary? {
         // Widen the tail until it holds at least one visible message or
@@ -396,23 +270,22 @@ actor ClaudeStorageService {
         // cache miss, and the exponential retry totals at most 2x the
         // final window.
         var tailBytes = summaryTailMaxBytes
-        var tail = try TranscriptTailReader.readTrailingWindow(url: candidate.url, windowSize: tailBytes)
+        var tail = try TranscriptTailReader.readTrailingWindow(url: url, windowSize: tailBytes)
         while !tail.coversWholeFile,
               !ClaudeTranscriptParser.containsVisibleMessage(String(decoding: tail.data, as: UTF8.self)) {
             tailBytes *= 2
-            tail = try TranscriptTailReader.readTrailingWindow(url: candidate.url, windowSize: tailBytes)
+            tail = try TranscriptTailReader.readTrailingWindow(url: url, windowSize: tailBytes)
         }
         if tailBytes != summaryTailMaxBytes {
             PerfLog.mark("Storage.summarize widenedTailTo=\(tailBytes)")
         }
 
-        let head = try TranscriptTailReader.readLeadingLines(url: candidate.url, count: summaryHeadLineLimit)
+        let head = try TranscriptTailReader.readLeadingLines(url: url, count: summaryHeadLineLimit)
         let combined = String(decoding: head + Data("\n".utf8) + tail.data, as: UTF8.self)
         return ClaudeTranscriptParser.summarizeTranscript(
             combined,
-            fileURL: candidate.url,
-            modifiedAt: candidate.modifiedAt,
-            projectMetadataIndex: metadata,
+            fileURL: url,
+            modifiedAt: modifiedAt,
             deepScannedCustomTitle: deepScannedCustomTitle
         )
     }
@@ -633,56 +506,6 @@ actor ClaudeStorageService {
         return (cached + appended).sorted { $0.timestamp < $1.timestamp }
     }
 
-    private func loadProjectMetadataIndex(for projectURL: URL) throws -> ProjectMetadataIndex {
-        let sessionCacheURL = projectURL.appendingPathComponent(".session_cache.json", isDirectory: false)
-        let sessionsIndexURL = projectURL.appendingPathComponent("sessions-index.json", isDirectory: false)
-        let sessionCacheModifiedAt = fileModificationDate(for: sessionCacheURL)
-        let sessionsIndexModifiedAt = fileModificationDate(for: sessionsIndexURL)
-
-        if let cachedProjectMetadata = projectMetadataCache[projectURL.path],
-           cachedProjectMetadata.sessionCacheModifiedAt == sessionCacheModifiedAt,
-           cachedProjectMetadata.sessionsIndexModifiedAt == sessionsIndexModifiedAt {
-            return cachedProjectMetadata.index
-        }
-
-        var index = ProjectMetadataIndex()
-
-        if let sessionsIndex: SessionsIndexFile = try decodeIfPresent(SessionsIndexFile.self, at: sessionsIndexURL) {
-            for entry in sessionsIndex.entries {
-                let metadata = SessionMetadata(
-                    summary: entry.summary?.trimmed.nilIfEmpty,
-                    source: .sessionsIndex
-                )
-                index.merge(metadata, forFilePath: entry.fullPath, sessionID: entry.sessionID)
-            }
-        }
-
-        if let sessionCache: SessionCacheFile = try decodeIfPresent(SessionCacheFile.self, at: sessionCacheURL) {
-            for (entryPath, entry) in sessionCache.entries {
-                guard let session = entry.session else {
-                    continue
-                }
-
-                let metadata = SessionMetadata(
-                    summary: session.summary?.trimmed.nilIfEmpty,
-                    source: .sessionCache
-                )
-                index.merge(
-                    metadata,
-                    forFilePath: session.filePath ?? entryPath,
-                    sessionID: session.actualSessionID
-                )
-            }
-        }
-
-        projectMetadataCache[projectURL.path] = CachedProjectMetadata(
-            sessionCacheModifiedAt: sessionCacheModifiedAt,
-            sessionsIndexModifiedAt: sessionsIndexModifiedAt,
-            index: index
-        )
-        return index
-    }
-
     private func fileModificationDate(for fileURL: URL) -> Date? {
         guard fileManager.fileExists(atPath: fileURL.path) else {
             return nil
@@ -690,41 +513,12 @@ actor ClaudeStorageService {
 
         return try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
-
-    private func decodeIfPresent<T: Decodable>(_ type: T.Type, at fileURL: URL) throws -> T? {
-        guard fileManager.fileExists(atPath: fileURL.path) else {
-            return nil
-        }
-
-        let data = try Data(contentsOf: fileURL)
-        do {
-            return try JSONDecoder().decode(T.self, from: data)
-        } catch {
-            // Log decode failures loudly so Claude Code schema drift
-            // surfaces in Console. Returning nil keeps behavior graceful
-            // (falls back to first-prompt summary) but never silent.
-            logger.error(
-                "Metadata decode failed for \(fileURL.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)"
-            )
-            return nil
-        }
-    }
-}
-
-private struct TranscriptCandidate: Sendable {
-    let url: URL
-    let modifiedAt: Date
 }
 
 private struct CachedSessionSummary {
     let modifiedAt: Date
-    // Metadata mtimes captured when this summary was computed. If either
-    // has changed since, the cached summary may have a stale title / AI
-    // summary and must be recomputed even though the transcript mtime is
-    // unchanged. (Claude sometimes updates .session_cache.json /
-    // sessions-index.json without touching the JSONL.)
-    let sessionCacheModifiedAt: Date?
-    let sessionsIndexModifiedAt: Date?
+    // False when the title may be wrong: nobody needed it, or the scan failed.
+    let titleWasScanned: Bool
     let summary: SessionSummary
 }
 
@@ -742,46 +536,4 @@ private struct CachedTranscript {
     // a cache entry produced for the other mode can't satisfy
     // current callers (different cap, different filtered set).
     let filterToFinalOnly: Bool
-}
-
-private struct CachedProjectMetadata {
-    let sessionCacheModifiedAt: Date?
-    let sessionsIndexModifiedAt: Date?
-    let index: ProjectMetadataIndex
-}
-
-private struct SessionsIndexFile: Decodable {
-    let entries: [SessionsIndexEntry]
-}
-
-private struct SessionsIndexEntry: Decodable {
-    let sessionID: String
-    let fullPath: String
-    let summary: String?
-
-    enum CodingKeys: String, CodingKey {
-        case sessionID = "sessionId"
-        case fullPath
-        case summary
-    }
-}
-
-private struct SessionCacheFile: Decodable {
-    let entries: [String: SessionCacheEntry]
-}
-
-private struct SessionCacheEntry: Decodable {
-    let session: SessionCacheSession?
-}
-
-private struct SessionCacheSession: Decodable {
-    let actualSessionID: String?
-    let filePath: String?
-    let summary: String?
-
-    enum CodingKeys: String, CodingKey {
-        case actualSessionID = "actual_session_id"
-        case filePath = "file_path"
-        case summary
-    }
 }

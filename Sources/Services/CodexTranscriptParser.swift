@@ -9,8 +9,7 @@ import Foundation
 //
 //   { "timestamp": "...", "type": "...", "payload": {...} }
 //
-// Five `type` values exist (snake_case): `session_meta`, `response_item`,
-// `compacted`, `turn_context`, `event_msg`. We care about three:
+// Of the `type` values, three can hold something to show:
 //
 // - `response_item` with `payload.type == "message"` — actual
 //   conversation turns. We surface roles `user` and `assistant` and
@@ -92,10 +91,10 @@ enum CodexTranscriptParser {
     }
 
     // Identity derives from CONTENT (kind + role + timestamp + text),
-    // not from position in the parsed window. The storage layer
-    // re-parses a sliding ~256 KB tail of the rollout, so a positional
-    // index renumbers every existing message whenever file growth moves
-    // the window start — and Live Speak's "is this message new?"
+    // not from position in the parsed text. The storage layer parses
+    // single lines and short stretches from the end of the rollout, so
+    // a positional index would number the same message differently from
+    // one load to the next — and Live Speak's "is this message new?"
     // known-set, the queue's dedup, and per-row UI state all key off
     // these IDs. Positional IDs made old messages look new (re-spoken
     // by Live Speak) and reset row state on every append.
@@ -146,9 +145,7 @@ enum CodexTranscriptParser {
 
         // Mark assistant messages with non-final phases as intermediate
         // (tool-use / reasoning chatter, not the user-facing reply).
-        // We no longer skip them at parse time — the storage layer
-        // decides whether to filter them out based on the user's
-        // "show only final messages" preference.
+        // The storage layer filters them out if the user asked for that.
         let isIntermediate: Bool
         if mappedRole == .assistant,
            let phase = payload["phase"] as? String,
@@ -244,13 +241,7 @@ enum CodexTranscriptParser {
     // a dict with a `type` ("input_text" / "output_text" / others) and
     // a `text` field. We concatenate text-bearing items in order.
     private static func collectText(from contentValue: Any?) -> String {
-        guard let content = contentValue as? [[String: Any]] else {
-            // Some older lines have content as a plain String.
-            if let plain = contentValue as? String {
-                return plain.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            return ""
-        }
+        guard let content = contentValue as? [[String: Any]] else { return "" }
         let texts: [String] = content.compactMap { item in
             guard let type = item["type"] as? String,
                   type == "input_text" || type == "output_text" else { return nil }

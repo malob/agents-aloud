@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+@testable import AgentsAloud
 
 // Derives a one-model catalog from the exact Codex binary that will serve the
 // request. Preserving the installed entry avoids freezing model capabilities

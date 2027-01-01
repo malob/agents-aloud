@@ -24,7 +24,7 @@ Sources/
 │   └── ...
 ├── Services/             I/O and actors
 │   ├── ClaudeSessionRegistry     reads ~/.claude/sessions/ (live CLI processes; sidebar source)
-│   ├── ClaudeStorageService      actor; summarizes live sessions' JSONL (walk fallback), mtime/size-cached
+│   ├── ClaudeStorageService      actor; summarizes live sessions' JSONL, mtime-cached
 │   ├── ClaudeTranscriptParser    nonisolated; Claude JSONL → TranscriptMessage[]
 │   ├── CodexStorageService       actor; session list from the database, backward + incremental rollout loads
 │   ├── CodexThreadDatabase       SQLite session index reader; freshest root/sqlite state_5.sqlite under ~/.codex/
@@ -41,8 +41,6 @@ Sources/
 │   ├── CommandSearchPath         finds claude / codex, and their PATH, when opened from Finder
 │   ├── RewriterCLI               what both rewriters share, such as the time limit
 │   ├── CodexExecJSONStream       incremental JSONL parser; completed turn before process exit
-│   ├── CodexAppServerSpeechProcessor parked persistent-process prototype; not wired into AppModel
-│   ├── CodexLeanModelCatalog     prototype-only tool metadata isolation
 │   ├── ChildProcessSupport       shared SIGPIPE / kill / pipe-draining rules for say, claude, codex; OrphanGuard
 │   └── NowPlayingCoordinator     MPNowPlayingInfoCenter + media-key bridge
 ├── Stores/
@@ -75,9 +73,10 @@ Sources/
   tail. Replacement instructions and the persistent App Server prototype remain
   eval-only choices: much smaller input, but no demonstrated completion-latency
   win and a serious build-to-regenerate command mutation in the replacement
-  variants. TTS still waits for the whole rewrite. Do not wire App Server into
-  the app merely because its code is present. Decisions, failure-path caveats,
-  tracked evidence, and exact restart commands:
+  variants. TTS still waits for the whole rewrite. The App Server prototype
+  lives in `Tests/AppServerExperiment`, so it can be measured again but doesn't
+  ship. Don't move it back without a win to show for it. Decisions,
+  failure-path caveats, tracked evidence, and exact restart commands:
   [docs/rewriter-optimization.md](docs/rewriter-optimization.md).
 
 - **`swift build`-based adhoc signing prompts the Keychain on every
@@ -98,7 +97,7 @@ Sources/
   contention under concurrent JSON parsing. The per-session summarize
   is mostly CPU-bound and Apple's allocator serializes anyway.
   See: [ClaudeStorageService.swift](Sources/Services/ClaudeStorageService.swift)
-  top-of-file comment.
+  (`loadSessions`).
 
 - **Codex sessions are indexed via SQLite, snapshotted before every
   read.** The `threads` table is the authoritative session list;
@@ -189,7 +188,7 @@ Sources/
   known sessions. Treating failure as "no sessions" purges Live Speak and read
   state, and the next pass auto-enables Live Speak on everything as new. This
   shipped: overlapping registry events cancelled each other's refreshes.
-  The reverse holds too: a missing projects folder or Codex database means
+  The reverse holds too: a missing session registry or Codex database means
   that agent isn't installed, which is no sessions and no error.
 
 - **No sidebar floor, no padding — sparse is correct.** The old
@@ -197,13 +196,11 @@ Sources/
   wild as five ancient Codex sessions at the bottom of the sidebar);
   it's gone on purpose. Each source enforces its own window and the
   merge is a pure sort: Claude is live-only (registry; windowless by
-  construction, 24h walk window only as the no-registry fallback),
-  Codex gets a tight 1-hour window — researched 2026-06: there is no
+  construction), Codex gets a tight 1-hour window — researched 2026-06: there is no
   Codex live-process signal (the app-server protocol only covers
   threads a client itself owns; every third-party viewer falls back
   to recency), so a short window is the honest approximation of
-  "live". The services' `minimumCount` walk-floor parameters survive
-  for API compatibility but AppModel passes 0.
+  "live".
 
 - **Claude has no authoritative HISTORICAL session index** — the JSONL
   filesystem is the source of truth for past sessions. We've checked:
@@ -216,10 +213,8 @@ Sources/
   `~/.claude/sessions/`** (one JSON file per running process — the
   same data `claude agents --json` prints, read directly). Product
   decision: the app is a companion for conversations the user is
-  actively having; a recency window of closed sessions is noise. The
-  24h walk survives only as the fallback when the registry directory
-  doesn't exist (older CLI versions). Hard-won registry facts,
-  verified empirically (claude CLI 2.1.17x, 2026-06):
+  actively having; a recency window of closed sessions is noise.
+  Hard-won registry facts, verified empirically (claude CLI 2.1.17x, 2026-06):
   - `entrypoint` is the discriminator, NOT `kind`: terminal sessions
     are "cli", the desktop app is "claude-desktop", and
     `claude --print` runs register as "sdk-cli" while still claiming
@@ -246,10 +241,9 @@ Sources/
     held; skipping it would end that session's Live Speak.
   - cwd → `~/.claude/projects/` directory mapping replaces every
     non-alphanumeric with '-' (so `/.config` produces a double dash).
-  - Live sessions bypass the recency window in AppModel's floor
-    logic, and a registry-directory watcher makes launches/exits
-    appear instantly; busy/idle flips rewrite files in place (no
-    directory vnode event) and ride the 5s poll instead.
+  - A registry-directory watcher makes launches/exits appear instantly;
+    busy/idle flips rewrite files in place (no directory vnode event) and
+    ride the 5s poll instead.
   See: [ClaudeSessionRegistry.swift](Sources/Services/ClaudeSessionRegistry.swift)
 
 - **Live Speak "new message" = unknown ID AND newer than the
@@ -451,8 +445,8 @@ Sources/
   `activityTimestamp` is `lastActivityAt ?? modifiedAt` so the live
   path's placeholder summaries (registry entry exists, JSONL doesn't
   yet) don't sink to `.distantPast`. `modifiedAt` deliberately stays
-  the file mtime — the summary cache key and the walk's recency window
-  both want "when did these bytes change."
+  the file mtime — the summary cache key wants "when did these bytes
+  change."
   - Derived from parsed messages rather than a subtype denylist ON
     PURPOSE: the next bookkeeping record type Anthropic ships is inert
     without us touching anything.
@@ -481,7 +475,10 @@ Sources/
   [SessionSummary.swift](Sources/Models/SessionSummary.swift)
 
 - **Sidebar custom titles need a whole-file scan; the summarize
-  window alone is not enough.** The head+tail summarize (20 lines +
+  window alone is not enough.** The scan runs only for sessions the registry has
+  no name for: a registry name always wins, so the result would be thrown
+  away. (Skipping it took a launch with 14 running sessions from 0.6 s and
+  580 MB of memory to 0.15 s and 29 MB, 2027-01.) The head+tail summarize (20 lines +
   32 KB) leaned on Claude re-affirming `custom-title` roughly once
   per assistant turn, which keeps the newest record near EOF — true
   for in-session renames (surveyed 2026-08: every other renamed
@@ -526,10 +523,10 @@ Sources/
   deep-scanned custom-title → window-parsed custom-title (fallback
   only; the head+tail window is non-contiguous, no ordering rule is
   sound there) → ai-title (FIRST-wins in-window, deliberately) →
-  metadata → first message the user typed, by the transcript's own rules →
-  "Session in <project>". Text that only looks like a prompt (an agent's
-  brief, a task notice, raw command tags) must not get in: titles are spoken
-  as "From …". Don't trust ai-title OR custom-title
+  first message the user typed, by the transcript's own rules → "Session in
+  <project>". Text that only looks like a prompt (an agent's brief, a task
+  notice, raw command tags) must not get in: titles are spoken as "From …".
+  Don't trust ai-title OR custom-title
   recency. A failed scan pass throws, keeps its checkpoint, and
   skips the summary cache so the next refresh retries. If per-record
   intent is ever needed authoritatively, the desktop app's private

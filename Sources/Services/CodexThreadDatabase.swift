@@ -1,5 +1,4 @@
 import Foundation
-import OSLog
 import SQLite3
 
 // Read-only wrapper around Codex CLI's `~/.codex/state_5.sqlite`,
@@ -35,8 +34,6 @@ import SQLite3
 // database, which is `let`. Calling actors (CodexStorageService) provide all
 // the serialization the rest of the system needs.
 final class CodexThreadDatabase: Sendable {
-    private static let logger = Logger(subsystem: "me.malob.agentsaloud", category: "CodexThreadDatabase")
-
     // Earliest migration containing the columns this query requires;
     // this is a schema sanity check, not an older-version support promise.
     private static let minimumKnownMigration: Int64 = 41
@@ -118,11 +115,9 @@ final class CodexThreadDatabase: Sendable {
     }
 
     // The single query we run. Returns the 50 most-recent non-archived
-    // non-sub-agent threads, newest first. No date cutoff here — the
-    // caller (CodexStorageService) applies the recency window and the
-    // minimum-count floor, the same policy split as the Claude side,
-    // so the sidebar can pad from older sessions when recent ones are
-    // sparse. 50 is comfortably more than any padding need.
+    // non-sub-agent threads, newest first: far more than are ever active
+    // inside the recency window, which the caller (CodexStorageService)
+    // applies.
     func loadThreads() throws -> [Row] {
         let path = locate()
         guard FileManager.default.fileExists(atPath: path.path) else {

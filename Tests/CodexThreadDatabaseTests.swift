@@ -44,10 +44,9 @@ struct CodexThreadDatabaseTests {
         #expect(row.name == "Debug speech rewriting")
         #expect(row.title == firstPrompt)
 
-        let sessions = try await makeCodexStorageService(databaseURL: dbURL).loadSessions(minimumCount: 0)
+        let sessions = try await makeCodexStorageService(databaseURL: dbURL).loadSessions()
         let session = try #require(sessions.first)
         #expect(session.summary == "Debug speech rewriting")
-        #expect(session.firstPrompt == firstPrompt)
     }
 
     @Test
@@ -77,7 +76,7 @@ struct CodexThreadDatabaseTests {
                     title = \(sqlLiteral(testCase.title)), first_user_message = \(sqlLiteral(testCase.prompt))
                 WHERE id = 'normal';
                 """, db: writer)
-            let sessions = try await service.loadSessions(minimumCount: 0)
+            let sessions = try await service.loadSessions()
             #expect(sessions.first?.summary == testCase.expected)
         }
     }
@@ -99,7 +98,7 @@ struct CodexThreadDatabaseTests {
             """, db: writer)
         let checkpointedBytes = try Data(contentsOf: dbURL)
         let service = makeCodexStorageService(databaseURL: dbURL)
-        let beforeSessions = try await service.loadSessions(minimumCount: 0)
+        let beforeSessions = try await service.loadSessions()
         let before = try #require(beforeSessions.first)
         #expect(before.summary == "Before rename")
 
@@ -110,12 +109,11 @@ struct CodexThreadDatabaseTests {
         let walURL = URL(fileURLWithPath: dbURL.path + "-wal")
         #expect(try Data(contentsOf: walURL).count > 32)
 
-        let afterSessions = try await service.loadSessions(minimumCount: 0)
+        let afterSessions = try await service.loadSessions()
         let after = try #require(afterSessions.first)
         #expect(after.summary == "After rename")
         #expect(after.id == before.id)
         #expect(after.modifiedAt == before.modifiedAt)
-        #expect(after.firstPrompt == before.firstPrompt)
         #expect(after.transcriptURL == before.transcriptURL)
     }
 
@@ -130,11 +128,11 @@ struct CodexThreadDatabaseTests {
         let dbURL = temporaryRoot.appendingPathComponent("state_5.sqlite", isDirectory: false)
         let service = makeCodexStorageService(databaseURL: dbURL)
 
-        #expect(try await service.loadSessions(minimumCount: 0).isEmpty)
+        #expect(try await service.loadSessions().isEmpty)
 
         try Data("not a database".utf8).write(to: dbURL)
         await #expect(throws: CodexThreadDatabase.DBError.self) {
-            try await service.loadSessions(minimumCount: 0)
+            try await service.loadSessions()
         }
 
         // A Codex whose index has no `name` column yet.
@@ -143,7 +141,7 @@ struct CodexThreadDatabaseTests {
         try exec("CREATE TABLE _sqlx_migrations (version INTEGER); INSERT INTO _sqlx_migrations VALUES (40);", db: writer)
         sqlite3_close_v2(writer)
         await #expect(throws: CodexThreadDatabase.DBError.self) {
-            try await service.loadSessions(minimumCount: 0)
+            try await service.loadSessions()
         }
     }
 

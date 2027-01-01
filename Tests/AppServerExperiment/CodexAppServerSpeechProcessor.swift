@@ -2,7 +2,11 @@ import Foundation
 import OSLog
 import Synchronization
 import Darwin
+@testable import AgentsAloud
 
+// Kept in the test target so that it can still be measured without shipping
+// in the app. See docs/rewriter-optimization.md.
+//
 // Experimental speech rewriter backed by one long-lived `codex app-server`
 // process. Each rewrite still receives a fresh ephemeral root thread, so no
 // source text or model context carries between messages; only process startup
