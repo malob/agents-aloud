@@ -20,6 +20,7 @@ Sources/
 │   ├── PlaybackState           (inside SpeechController) idle/speaking/paused + queue
 │   ├── TranscriptSource        .claude / .codex — source-of-truth for source-aware UI
 │   ├── TranscriptDisplayLimits the 50-message rolling-window cap
+│   ├── LoadedTranscript        visible messages + how far the loader has read, hidden ones included
 │   └── ...
 ├── Services/             I/O and actors
 │   ├── ClaudeSessionRegistry     reads ~/.claude/sessions/ (live CLI processes; sidebar source)
@@ -229,7 +230,12 @@ Sources/
   timestamp ever observed; advances on every commit including silent
   seeds, never retreats) gates arrivals with strict `>`. Same-instant
   messages within one commit batch all pass (the frontier advances
-  after filtering); a later-commit message with the exact frontier
+  after filtering). Messages the narration filter hides advance it too
+  (`LoadedTranscript.newestAssistantTimestamp`): counting only visible ones
+  made turning the filter off mid-turn speak everything it had hidden. Changing
+  the setting refreshes every Live Speak session and discards loads still
+  running for the old value, so nothing is skipped either. A later-commit
+  message with the exact frontier
   timestamp is dropped — accepted, real arrivals are seconds apart.
   See: [AppModel.swift](Sources/Stores/AppModel.swift)
   (`refreshTranscript`),
@@ -484,6 +490,34 @@ Sources/
   rewrite the prefix. Comparing the last ~128 cached bytes against
   what's now on disk guards the fast path; mismatch → full reparse.
 
+- **"Messages meant for you" is not "messages that ended the turn".** The
+  setting (`AppModel.showOnlyFinalAssistantMessages`, whose name predates the
+  definition) hides narration: what each parser marks `isIntermediate`. Agreed
+  2026-12-31 after measuring 398 Claude conversations and 85 Codex threads.
+  - Claude: kept are text that ended the turn (any `stop_reason` but
+    `tool_use`), questions, the text leading into a question, and mid-turn text
+    of `fullAnswerLength` (450) characters or more. `stop_reason` only says
+    whether a tool call followed, so on its own it hid full answers the agent
+    gave before carrying on. Nothing in the transcript marks those, hence the
+    length rule. Two blind model judges on a 120-message sample: 3–9% of
+    messages above the cut-off were narration, and over half said something
+    important that the turn's last message didn't fully repeat.
+  - `AskUserQuestion` is a tool call, so questions were invisible in BOTH modes.
+    They are now messages of their own, with their options. The text before one
+    is a separate record with the same `message.id`, written immediately before
+    it; a load landing between the two leaves the text for the next load
+    (`settledByteCount`) rather than mistaking it for narration.
+  - Every turn-ending message is kept, including short "still waiting on my
+    agents" notes and the ones a Stop hook prompts. Skipping those was measured
+    and declined. `end_turn` doesn't mean blocked on the user (about a third are
+    followed by an automatic wake-up), but most of those are real reports. The
+    exception is the literal "No response requested.", dropped in both modes.
+  - Codex: `phase` is exact (369 of 369 `final_answer` messages were followed
+    directly by `task_complete`). What Codex sends mid-turn through
+    `send_message_to_user_async` / `request_user_input_async` exists only as an
+    `item_completed` event with a `delivery`, and is read from there.
+  - Every rule is decided from records already on disk, so none delays speech.
+
 - **Transcripts hold a rolling window of 10 or 50 messages depending
   on the intermediate-message filter, never the full JSONL.** Claude cold
   loads tail-read in widening chunks (256 KB initial, doubles on
@@ -493,10 +527,9 @@ Sources/
   memory, skips decoding lines that can't be messages, and settles for fewer
   messages after 256 MB. The filter is
   controlled by `AppModel.showOnlyFinalAssistantMessages` (default
-  FALSE — the full stream is the first-run experience; final-only is
-  opt-in): when on, assistant messages with `stop_reason == "tool_use"`
-  (Claude) or `phase != "final_answer"` (Codex) are dropped, and the
-  cap is `messageCapFinalOnly = 10`. When off (the default), all
+  FALSE — the full stream is the first-run experience; the filter is
+  opt-in): when on, messages marked `isIntermediate` are dropped (previous
+  bullet), and the cap is `messageCapFinalOnly = 10`. When off (the default), all
   assistant turns pass through and the cap is
   `messageCapIncludingIntermediates = 50`.
   Both storage caches key on `(path, filterToFinalOnly)` so toggling

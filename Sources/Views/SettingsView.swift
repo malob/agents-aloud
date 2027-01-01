@@ -358,8 +358,8 @@ private struct GeneralSettingsTab: View {
             }
 
             Section("Transcript Display") {
-                Toggle("Show only final assistant messages", isOn: $model.showOnlyFinalAssistantMessages)
-                Text("When on, the transcript shows only the natural turn-end replies — drafts, conclusions, answers — and hides the in-between work-in-progress chatter (tool calls, scratchpad reasoning). Off shows every assistant message including intermediate ones.")
+                Toggle("Show only messages meant for you", isOn: $model.showOnlyFinalAssistantMessages)
+                Text("When on, the transcript and Live Speak include replies, questions, and full answers given along the way, and leave out short notes about work in progress. When off, they include everything the agent writes.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -6,16 +6,16 @@ import Foundation
 // cap; on live appends the merged list is trimmed back to it,
 // dropping the oldest messages from the visible transcript.
 //
-// Two caps because the toggle for "show only final assistant
-// messages" changes the information density of each row:
+// Two caps because the toggle for "show only messages meant for
+// you" changes the information density of each row:
 //
 //  - With intermediates included (the noisier mode): tool-use lines
 //    like "I'll edit this file" / "Let me run that command" inflate
 //    the count without adding much per-row signal. 50 is roughly
 //    "5-22 final turns visible" depending on the session's tool-use
 //    ratio (10-45% in the wild).
-//  - Final-only: each row is a complete user→assistant exchange
-//    handoff. 10 rows is comfortably 2-3 screens of scrollback,
+//  - Without them: each row is something the agent had to tell the
+//    user. 10 rows is comfortably 2-3 screens of scrollback,
 //    matching the same effective screen real estate as the 50-cap
 //    in the chatty long-session case (where final-ratio is ~10%).
 //
