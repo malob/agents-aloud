@@ -183,9 +183,9 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         let timeLimit = timeLimit ?? RewriterCLI.timeLimit(characterCount: input.count, effort: effort)
 
         return await withTaskCancellationHandler {
-            await Task.detached(priority: .userInitiated) {
+            await ChildProcess.onWaitingThread {
                 [model, instructions, effort] in
-                await Self.runSubprocessBody(
+                Self.runSubprocessBody(
                     processBox: processBox,
                     binaryURL: binaryURL,
                     environment: environment,
@@ -195,14 +195,14 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
                     effort: effort,
                     timeLimit: timeLimit
                 )
-            }.value
+            }
         } onCancel: {
             processBox.terminate()
         }
     }
 
-    // Body of the subprocess run, factored out so the Task.detached
-    // closure can stay short and the cancellation wiring above stays
+    // Body of the subprocess run, factored out so the closure above
+    // can stay short and the cancellation wiring above stays
     // readable. All state (pipes, buffers, timeout) is local to this
     // call — only the process reference is shared via the box.
     private static func runSubprocessBody(
@@ -214,7 +214,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         instructions: String,
         effort: String?,
         timeLimit: TimeInterval
-    ) async -> Result<String, RewriterCLI.Failure> {
+    ) -> Result<String, RewriterCLI.Failure> {
         func failed(
             _ category: RewriterCLI.Failure.Category,
             _ reason: String,

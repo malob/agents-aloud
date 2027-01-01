@@ -180,7 +180,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                 deadline: .now() + 5,
                 execute: watchdog
             )
-            Task.detached(priority: .utility) {
+            DispatchQueue.global(qos: .utility).async {
                 resources.process.waitUntilExit()
                 watchdog.cancel()
                 resources.finishReadingAfterExit()
@@ -390,7 +390,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         }
 
         return await withTaskCancellationHandler {
-            await Task.detached(priority: .userInitiated) {
+            await ChildProcess.onWaitingThread {
                 [
                     model,
                     effort,
@@ -400,7 +400,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                     instructionDelivery,
                     executionMode,
                 ] in
-                await Self.runSubprocessBody(
+                Self.runSubprocessBody(
                     processBox: processBox,
                     binaryURL: binaryURL,
                     environment: environment,
@@ -417,7 +417,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
                     outputFileURL: outputFileURL,
                     callStartUptimeNanoseconds: callStartUptimeNanoseconds
                 )
-            }.value
+            }
         } onCancel: {
             processBox.terminate()
         }
@@ -439,7 +439,7 @@ final class CodexCLISpeechProcessor: SpeechTextProcessor {
         modelInstructionsFileURL: URL?,
         outputFileURL: URL?,
         callStartUptimeNanoseconds: UInt64
-    ) async -> SubprocessResult {
+    ) -> SubprocessResult {
         let process = processBox.process
         process.executableURL = binaryURL
 

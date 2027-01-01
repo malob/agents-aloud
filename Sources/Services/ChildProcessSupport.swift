@@ -20,6 +20,17 @@ enum ChildProcess {
         guardian.watch(process.processIdentifier)
     }
 
+    // For work that waits for a child. Everything async shares about as many
+    // threads as there are cores, and one that waits is lost to the rest.
+    static func onWaitingThread<Value: Sendable>(
+        qos: DispatchQoS.QoSClass = .userInitiated,
+        _ work: @escaping @Sendable () -> Value
+    ) async -> Value {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: qos).async { continuation.resume(returning: work()) }
+        }
+    }
+
     // Writing to a child that already exited raises SIGPIPE, which kills the
     // whole app before any `catch` runs. With this set the write throws.
     static func throwInsteadOfSigPipe(_ handle: FileHandle) {
