@@ -30,6 +30,7 @@ final class SystemVoiceRenderer {
 
     private var standby: SayProcess?
     private var standbyExpiry: Task<Void, Never>?
+    private var standbyDeadline = ContinuousClock.now
 
     struct Failure: LocalizedError {
         let errorDescription: String?
@@ -55,23 +56,35 @@ final class SystemVoiceRenderer {
         self.standbyLifetime = standbyLifetime
     }
 
-    // Call when text is on its way. Cheap to repeat: a waiting process at the
-    // right rate is kept. One that is never used goes away after a while.
+    // Call while text is on its way. Cheap to repeat: a waiting process at the
+    // right rate is kept. It goes away once nobody has called for a while.
     func prepare(wordsPerMinute: Int) {
-        if let standby, standby.wordsPerMinute == wordsPerMinute, standby.isRunning { return }
-        discardStandby()
-        guard let process = try? launch(wordsPerMinute: wordsPerMinute) else { return }
-        standby = process
-        standbyExpiry = Task { [weak self, standbyLifetime] in
+        if usableStandby(wordsPerMinute: wordsPerMinute) == nil {
+            discardStandby()
+            standby = try? launch(wordsPerMinute: wordsPerMinute)
+        }
+        guard let process = standby else { return }
+        standbyDeadline = .now + standbyLifetime
+        standbyExpiry?.cancel()
+        standbyExpiry = Task { [weak self, standbyDeadline] in
             // `say` creates its file while it waits. Claiming it now means a
             // crash can't leave it behind.
             while !Task.isCancelled, process.isRunning, !process.claimOutput() {
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            try? await Task.sleep(for: standbyLifetime)
+            try? await Task.sleep(until: standbyDeadline)
             guard !Task.isCancelled else { return }
             self?.discardStandby()
         }
+    }
+
+    // One past its deadline doesn't count, even if it is still there. That is
+    // how the Mac finds it after sleeping, which no `say` has been tried with.
+    private func usableStandby(wordsPerMinute: Int) -> SayProcess? {
+        guard let standby, standby.isRunning,
+              standby.wordsPerMinute == wordsPerMinute,
+              ContinuousClock.now < standbyDeadline else { return nil }
+        return standby
     }
 
     func discardStandby() {
@@ -91,7 +104,7 @@ final class SystemVoiceRenderer {
     }
 
     private func takeProcess(wordsPerMinute: Int) throws -> (process: SayProcess, wasWaiting: Bool) {
-        guard let waiting = standby, waiting.wordsPerMinute == wordsPerMinute, waiting.isRunning else {
+        guard let waiting = usableStandby(wordsPerMinute: wordsPerMinute) else {
             discardStandby()
             return (try launch(wordsPerMinute: wordsPerMinute), false)
         }

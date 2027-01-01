@@ -681,6 +681,37 @@ struct SpeechControllerTests {
         #expect(fakeDriver.prepareCallCount == count)
     }
 
+    enum Delay: CaseIterable { case longMessage, pause, hold }
+
+    @Test(arguments: Delay.allCases)
+    @MainActor
+    func voiceStaysReadyForAsLongAsAnythingIsQueued(behind delay: Delay) async throws {
+        let fakeDriver = FakeSpeechBackendDriver()
+        let controller = SpeechController(
+            systemVoiceDriver: fakeDriver,
+            voiceReadinessInterval: .milliseconds(10)
+        )
+        if delay == .hold {
+            controller.isHoldingAutoItems = true
+        } else {
+            controller.insertAuto(messageID: "m1", sourceText: "M1", sessionID: "s")
+            try await waitUntil { controller.currentMessageID == "m1" }
+            if delay == .pause { controller.pause() }
+        }
+        controller.insertAuto(messageID: "m2", sourceText: "M2", sessionID: "s")
+        try await waitUntil { controller.queue.first?.readyText != nil }
+
+        // Nothing changes from here on, except that time passes.
+        let count = fakeDriver.prepareCallCount
+        try await waitUntil { fakeDriver.prepareCallCount >= count + 5 }
+
+        controller.cancel(messageID: "m2")
+        let countOnceEmpty = fakeDriver.prepareCallCount
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(fakeDriver.prepareCallCount == countOnceEmpty)
+        controller.stop()
+    }
+
     // MARK: - Settings voice preview
 
     @Test
