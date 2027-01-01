@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import OSLog
+import Synchronization
 
 // Reader for Claude Code's live-session registry: ~/.claude/sessions/
 // holds one JSON file per running process, named <pid>.json, written
@@ -42,7 +43,10 @@ import OSLog
 //   slug shadows the richer transcript title chain (custom-title →
 //   ai-title → first prompt). Absent or unknown nameSource is
 //   trusted, so a future explicit marker (e.g. "user") keeps working.
-struct ClaudeSessionRegistry: Sendable {
+//
+// - Files are rewritten in place, truncated first, so a read can find one
+//   empty or cut short.
+final class ClaudeSessionRegistry: Sendable {
     private static let logger = Logger(subsystem: "me.malob.agentsaloud", category: "SessionRegistry")
 
     // Entrypoints that represent a conversation the user is actually
@@ -53,13 +57,18 @@ struct ClaudeSessionRegistry: Sendable {
     private static let conversationEntrypoints: Set<String> = ["cli", "claude-desktop"]
 
     let directory: URL
+    private let waitBeforeRereading: @Sendable () -> Void
+    // What each file held when it could last be read.
+    private let lastReadable = Mutex<[URL: RegistryEntry]>([:])
 
     init(
         directory: URL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".claude", isDirectory: true)
-            .appendingPathComponent("sessions", isDirectory: true)
+            .appendingPathComponent("sessions", isDirectory: true),
+        waitBeforeRereading: @escaping @Sendable () -> Void = { Thread.sleep(forTimeInterval: 0.005) }
     ) {
         self.directory = directory
+        self.waitBeforeRereading = waitBeforeRereading
     }
 
     // Returns nil when the registry directory doesn't exist — the
@@ -68,8 +77,7 @@ struct ClaudeSessionRegistry: Sendable {
     // existing-but-empty directory returns [] and means exactly what
     // it says: nothing is running.
     func loadLiveSessions() -> [LiveClaudeSession]? {
-        let fileManager = FileManager.default
-        guard let entries = try? fileManager.contentsOfDirectory(
+        guard let files = try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
@@ -77,15 +85,8 @@ struct ClaudeSessionRegistry: Sendable {
             return nil
         }
 
-        let decoder = JSONDecoder()
         var sessions: [LiveClaudeSession] = []
-        for fileURL in entries where fileURL.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: fileURL),
-                  let entry = try? decoder.decode(RegistryEntry.self, from: data) else {
-                Self.logger.debug("Skipping undecodable registry entry \(fileURL.lastPathComponent, privacy: .public)")
-                continue
-            }
-
+        for entry in readEntries(in: files.filter { $0.pathExtension == "json" }) {
             guard let entrypoint = entry.entrypoint,
                   Self.conversationEntrypoints.contains(entrypoint),
                   entrypoint != "claude-desktop" || entry.hostSessionId != nil else {
@@ -109,6 +110,35 @@ struct ClaudeSessionRegistry: Sendable {
             ))
         }
         return Self.oneEntryPerSession(sessions)
+    }
+
+    // A session missing from the list for a single refresh loses its Live Speak
+    // setting, so a file that can't be read isn't taken to mean it ended: read
+    // it again once Claude Code has had time to finish writing, then make do
+    // with what it last held. The caller still checks that the process is alive.
+    private func readEntries(in files: [URL]) -> [RegistryEntry] {
+        var entries: [URL: RegistryEntry] = [:]
+        for file in files { entries[file] = Self.readEntry(at: file) }
+
+        var unreadable = files.filter { entries[$0] == nil }
+        if !unreadable.isEmpty {
+            waitBeforeRereading()
+            for file in unreadable { entries[file] = Self.readEntry(at: file) }
+            unreadable.removeAll { entries[$0] != nil || !FileManager.default.fileExists(atPath: $0.path) }
+        }
+
+        return lastReadable.withLock { lastReadable in
+            for file in unreadable {
+                Self.logger.debug("Unreadable registry entry \(file.lastPathComponent, privacy: .public)")
+                entries[file] = lastReadable[file]
+            }
+            lastReadable = entries
+            return files.compactMap { entries[$0] }
+        }
+    }
+
+    private static func readEntry(at file: URL) -> RegistryEntry? {
+        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(RegistryEntry.self, from: $0) }
     }
 
     // Resuming a session in a second terminal registers a second process for

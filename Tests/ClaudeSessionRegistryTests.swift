@@ -101,6 +101,76 @@ struct ClaudeSessionRegistryTests {
         #expect(byID["desktop"]?.activity == nil)
     }
 
+    // Claude Code rewrites these files in place, so a read can find one empty.
+    // Dropping that session, even for one refresh, ends its Live Speak.
+    @Test
+    func aFileCaughtMidWriteIsReadAgain() throws {
+        let directory = try makeRegistryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("1.json", isDirectory: false)
+        try writeEntry(
+            in: directory,
+            pid: ProcessInfo.processInfo.processIdentifier,
+            sessionID: "one",
+            entrypoint: "cli",
+            fileName: "1"
+        )
+        let contents = try Data(contentsOf: file)
+        try Data().write(to: file)
+
+        let registry = ClaudeSessionRegistry(directory: directory, waitBeforeRereading: { try? contents.write(to: file) })
+        #expect(registry.loadLiveSessions()?.map(\.sessionID) == ["one"])
+    }
+
+    @Test
+    func aFileThatStaysUnreadableAffectsOnlyItself() throws {
+        let directory = try makeRegistryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let registry = ClaudeSessionRegistry(directory: directory, waitBeforeRereading: {})
+        func file(_ name: String) -> URL { directory.appendingPathComponent("\(name).json", isDirectory: false) }
+        func listed() -> [String: LiveClaudeSession.Activity?] {
+            Dictionary(uniqueKeysWithValues: (registry.loadLiveSessions() ?? []).map { ($0.sessionID, $0.activity) })
+        }
+
+        try Data("{".utf8).write(to: file("never-readable"))
+        try writeEntry(in: directory, pid: pid, sessionID: "breaks", entrypoint: "cli", status: "busy")
+        try writeEntry(in: directory, pid: pid, sessionID: "fine", entrypoint: "cli", status: "busy")
+        #expect(listed() == ["breaks": .busy, "fine": .busy])
+
+        // The rest of the list keeps moving while one file is stuck.
+        try Data("{".utf8).write(to: file("breaks"))
+        try writeEntry(in: directory, pid: pid, sessionID: "fine", entrypoint: "cli", status: "idle")
+        try writeEntry(in: directory, pid: pid, sessionID: "new", entrypoint: "cli")
+        for _ in 0..<2 {
+            #expect(listed() == ["breaks": .busy, "fine": .idle, "new": nil])
+        }
+
+        try FileManager.default.removeItem(at: file("breaks"))
+        #expect(listed() == ["fine": .idle, "new": nil])
+        try Data("{".utf8).write(to: file("breaks"))
+        #expect(listed() == ["fine": .idle, "new": nil])
+    }
+
+    @Test
+    func anUnreadableEntryGoesAwayWithItsProcess() throws {
+        let directory = try makeRegistryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let registry = ClaudeSessionRegistry(directory: directory, waitBeforeRereading: {})
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["30"]
+        try process.run()
+
+        try writeEntry(in: directory, pid: process.processIdentifier, sessionID: "one", entrypoint: "cli")
+        #expect(registry.loadLiveSessions()?.count == 1)
+        try Data().write(to: directory.appendingPathComponent("one.json", isDirectory: false))
+        #expect(registry.loadLiveSessions()?.count == 1)
+        process.terminate()
+        process.waitUntilExit()
+        #expect(registry.loadLiveSessions() == [])
+    }
+
     @Test
     func derivedNamesAreDroppedSoTranscriptTitlesWin() throws {
         // Since CLI 2.1.19x the registry auto-populates `name` with a

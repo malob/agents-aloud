@@ -210,6 +210,9 @@ Sources/
     unrecognized nameSource values are trusted.
   - Entries can outlive crashed processes; validate with
     `kill(pid, 0)` before trusting.
+  - Files are rewritten in place, so a read can find one empty. Each file
+    that can't be read is read again after 5 ms, then stands on what it last
+    held; skipping it would end that session's Live Speak.
   - cwd → `~/.claude/projects/` directory mapping replaces every
     non-alphanumeric with '-' (so `/.config` produces a double dash).
   - Live sessions bypass the recency window in AppModel's floor
