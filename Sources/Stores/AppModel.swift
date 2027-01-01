@@ -1075,9 +1075,8 @@ final class AppModel {
     // directly instead of waiting out the 5s poll tick.
     //
     // One refresh runs at a time, in a task of its own. A request that lands
-    // mid-refresh gets a second pass rather than cancelling the first:
-    // cancellation surfaces as a Claude load failure, so a registry event
-    // arriving during a load would otherwise break it.
+    // mid-refresh gets a second pass rather than cancelling the first, which
+    // would throw away what it had loaded.
     func refreshSessions() async {
         if let sessionsRefreshInFlight {
             sessionsRefreshRequestedAgain = true
