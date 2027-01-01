@@ -115,7 +115,6 @@ enum ClaudeTranscriptParser {
         _ rawTranscript: String,
         fileURL: URL,
         modifiedAt: Date,
-        projectMetadataIndex: ProjectMetadataIndex,
         deepScannedCustomTitle: String? = nil
     ) -> SessionSummary? {
         let decoder = JSONDecoder()
@@ -189,10 +188,6 @@ enum ClaudeTranscriptParser {
         }
 
         let fallbackProjectPath = fileURL.deletingLastPathComponent().lastPathComponent
-        let sessionMetadata = projectMetadataIndex.metadata(
-            forFilePath: fileURL.path,
-            sessionID: sessionID
-        )
         // The deep scan (whole-file, see TranscriptCustomTitleScanner)
         // outranks the window-parsed custom-title: since CLI 2.1.222
         // the AUTO title is written as custom-title records re-affirmed
@@ -207,7 +202,6 @@ enum ClaudeTranscriptParser {
             normalized(deepScannedCustomTitle)
             ?? normalized(customTitle)
             ?? normalized(aiTitle)
-            ?? normalized(sessionMetadata?.summary)
             ?? summarizedPrompt(firstPrompt)
             ?? untitledName(projectPath: projectPath)
 
@@ -422,53 +416,6 @@ enum ClaudeTranscriptParser {
 
         logger.debug("Dropped \(droppedLineCount, privacy: .public) JSONL lines while \(operation, privacy: .public) transcript content")
     }
-}
-
-struct ProjectMetadataIndex {
-    private(set) var byFilePath: [String: SessionMetadata] = [:]
-    private(set) var bySessionID: [String: SessionMetadata] = [:]
-
-    mutating func merge(_ metadata: SessionMetadata, forFilePath filePath: String?, sessionID: String?) {
-        guard metadata.summary != nil else {
-            return
-        }
-
-        if let filePath {
-            Self.merge(metadata, into: &byFilePath, key: filePath)
-        }
-
-        if let sessionID {
-            Self.merge(metadata, into: &bySessionID, key: sessionID)
-        }
-    }
-
-    func metadata(forFilePath filePath: String, sessionID: String) -> SessionMetadata? {
-        byFilePath[filePath] ?? bySessionID[sessionID]
-    }
-
-    private static func merge(
-        _ metadata: SessionMetadata,
-        into storage: inout [String: SessionMetadata],
-        key: String
-    ) {
-        if let existing = storage[key],
-           existing.source == .sessionCache,
-           metadata.source == .sessionsIndex {
-            return
-        }
-
-        storage[key] = metadata
-    }
-}
-
-struct SessionMetadata {
-    enum Source {
-        case sessionsIndex
-        case sessionCache
-    }
-
-    let summary: String?
-    let source: Source
 }
 
 private struct TranscriptLine: Decodable {

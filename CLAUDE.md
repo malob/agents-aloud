@@ -525,10 +525,10 @@ Sources/
   deep-scanned custom-title → window-parsed custom-title (fallback
   only; the head+tail window is non-contiguous, no ordering rule is
   sound there) → ai-title (FIRST-wins in-window, deliberately) →
-  metadata → first message the user typed, by the transcript's own rules →
-  "Session in <project>". Text that only looks like a prompt (an agent's
-  brief, a task notice, raw command tags) must not get in: titles are spoken
-  as "From …". Don't trust ai-title OR custom-title
+  first message the user typed, by the transcript's own rules → "Session in
+  <project>". Text that only looks like a prompt (an agent's brief, a task
+  notice, raw command tags) must not get in: titles are spoken as "From …".
+  Don't trust ai-title OR custom-title
   recency. A failed scan pass throws, keeps its checkpoint, and
   skips the summary cache so the next refresh retries. If per-record
   intent is ever needed authoritatively, the desktop app's private

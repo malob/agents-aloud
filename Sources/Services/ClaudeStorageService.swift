@@ -7,7 +7,6 @@ actor ClaudeStorageService {
     private let projectsRoot: URL
     private var sessionSummaryCache: [String: CachedSessionSummary] = [:]
     private var transcriptCache: [String: CachedTranscript] = [:]
-    private var projectMetadataCache: [String: CachedProjectMetadata] = [:]
     private var customTitleScanStates: [String: CustomTitleScanState] = [:]
 
     init(
@@ -82,10 +81,8 @@ actor ClaudeStorageService {
         }
 
         let validPaths = Set(walkedPaths)
-        let validProjectPaths = Set(walkedPaths.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path })
         sessionSummaryCache = sessionSummaryCache.filter { validPaths.contains($0.key) }
         transcriptCache = transcriptCache.filter { validPaths.contains($0.key) }
-        projectMetadataCache = projectMetadataCache.filter { validProjectPaths.contains($0.key) }
         customTitleScanStates = customTitleScanStates.filter { validPaths.contains($0.key) }
 
         return sessions
@@ -232,26 +229,15 @@ actor ClaudeStorageService {
     }
 
     // Shared summary lookup for the walk and live paths: cache hit
-    // keyed on (transcript mtime, project metadata mtimes), else a
+    // keyed on the transcript's mtime, else a
     // fresh head+tail summarize. Returns nil for artifact files (the
     // ai-title-only JSONLs the CLI rewriter leaves behind).
     private func cachedOrComputedSummary(for candidate: TranscriptCandidate) async throws -> SessionSummary? {
-        let projectURL = candidate.url.deletingLastPathComponent()
-        let sessionCacheModifiedAt = fileModificationDate(
-            for: projectURL.appendingPathComponent(".session_cache.json", isDirectory: false)
-        )
-        let sessionsIndexModifiedAt = fileModificationDate(
-            for: projectURL.appendingPathComponent("sessions-index.json", isDirectory: false)
-        )
-
         if let cached = sessionSummaryCache[candidate.url.path],
-           cached.modifiedAt == candidate.modifiedAt,
-           cached.sessionCacheModifiedAt == sessionCacheModifiedAt,
-           cached.sessionsIndexModifiedAt == sessionsIndexModifiedAt {
+           cached.modifiedAt == candidate.modifiedAt {
             return cached.summary
         }
 
-        let metadata = try loadProjectMetadataIndex(for: projectURL)
         // Deep title scan runs only on summary-cache misses (an
         // unchanged file can't have grown a rename) and is incremental:
         // full file once per session per launch, then only appended
@@ -280,7 +266,6 @@ actor ClaudeStorageService {
         }
         guard let summary = try await Self.summarize(
             candidate: candidate,
-            metadata: metadata,
             deepScannedCustomTitle: scanState.latestCustomTitle
         ) else {
             return nil
@@ -288,8 +273,6 @@ actor ClaudeStorageService {
         if scanSucceeded {
             sessionSummaryCache[candidate.url.path] = CachedSessionSummary(
                 modifiedAt: candidate.modifiedAt,
-                sessionCacheModifiedAt: sessionCacheModifiedAt,
-                sessionsIndexModifiedAt: sessionsIndexModifiedAt,
                 summary: summary
             )
         }
@@ -381,7 +364,6 @@ actor ClaudeStorageService {
 
     private nonisolated static func summarize(
         candidate: TranscriptCandidate,
-        metadata: ProjectMetadataIndex,
         deepScannedCustomTitle: String?
     ) async throws -> SessionSummary? {
         // Widen the tail until it holds at least one visible message or
@@ -412,7 +394,6 @@ actor ClaudeStorageService {
             combined,
             fileURL: candidate.url,
             modifiedAt: candidate.modifiedAt,
-            projectMetadataIndex: metadata,
             deepScannedCustomTitle: deepScannedCustomTitle
         )
     }
@@ -633,81 +614,12 @@ actor ClaudeStorageService {
         return (cached + appended).sorted { $0.timestamp < $1.timestamp }
     }
 
-    private func loadProjectMetadataIndex(for projectURL: URL) throws -> ProjectMetadataIndex {
-        let sessionCacheURL = projectURL.appendingPathComponent(".session_cache.json", isDirectory: false)
-        let sessionsIndexURL = projectURL.appendingPathComponent("sessions-index.json", isDirectory: false)
-        let sessionCacheModifiedAt = fileModificationDate(for: sessionCacheURL)
-        let sessionsIndexModifiedAt = fileModificationDate(for: sessionsIndexURL)
-
-        if let cachedProjectMetadata = projectMetadataCache[projectURL.path],
-           cachedProjectMetadata.sessionCacheModifiedAt == sessionCacheModifiedAt,
-           cachedProjectMetadata.sessionsIndexModifiedAt == sessionsIndexModifiedAt {
-            return cachedProjectMetadata.index
-        }
-
-        var index = ProjectMetadataIndex()
-
-        if let sessionsIndex: SessionsIndexFile = try decodeIfPresent(SessionsIndexFile.self, at: sessionsIndexURL) {
-            for entry in sessionsIndex.entries {
-                let metadata = SessionMetadata(
-                    summary: entry.summary?.trimmed.nilIfEmpty,
-                    source: .sessionsIndex
-                )
-                index.merge(metadata, forFilePath: entry.fullPath, sessionID: entry.sessionID)
-            }
-        }
-
-        if let sessionCache: SessionCacheFile = try decodeIfPresent(SessionCacheFile.self, at: sessionCacheURL) {
-            for (entryPath, entry) in sessionCache.entries {
-                guard let session = entry.session else {
-                    continue
-                }
-
-                let metadata = SessionMetadata(
-                    summary: session.summary?.trimmed.nilIfEmpty,
-                    source: .sessionCache
-                )
-                index.merge(
-                    metadata,
-                    forFilePath: session.filePath ?? entryPath,
-                    sessionID: session.actualSessionID
-                )
-            }
-        }
-
-        projectMetadataCache[projectURL.path] = CachedProjectMetadata(
-            sessionCacheModifiedAt: sessionCacheModifiedAt,
-            sessionsIndexModifiedAt: sessionsIndexModifiedAt,
-            index: index
-        )
-        return index
-    }
-
     private func fileModificationDate(for fileURL: URL) -> Date? {
         guard fileManager.fileExists(atPath: fileURL.path) else {
             return nil
         }
 
         return try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-    }
-
-    private func decodeIfPresent<T: Decodable>(_ type: T.Type, at fileURL: URL) throws -> T? {
-        guard fileManager.fileExists(atPath: fileURL.path) else {
-            return nil
-        }
-
-        let data = try Data(contentsOf: fileURL)
-        do {
-            return try JSONDecoder().decode(T.self, from: data)
-        } catch {
-            // Log decode failures loudly so Claude Code schema drift
-            // surfaces in Console. Returning nil keeps behavior graceful
-            // (falls back to first-prompt summary) but never silent.
-            logger.error(
-                "Metadata decode failed for \(fileURL.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)"
-            )
-            return nil
-        }
     }
 }
 
@@ -718,13 +630,6 @@ private struct TranscriptCandidate: Sendable {
 
 private struct CachedSessionSummary {
     let modifiedAt: Date
-    // Metadata mtimes captured when this summary was computed. If either
-    // has changed since, the cached summary may have a stale title / AI
-    // summary and must be recomputed even though the transcript mtime is
-    // unchanged. (Claude sometimes updates .session_cache.json /
-    // sessions-index.json without touching the JSONL.)
-    let sessionCacheModifiedAt: Date?
-    let sessionsIndexModifiedAt: Date?
     let summary: SessionSummary
 }
 
@@ -742,46 +647,4 @@ private struct CachedTranscript {
     // a cache entry produced for the other mode can't satisfy
     // current callers (different cap, different filtered set).
     let filterToFinalOnly: Bool
-}
-
-private struct CachedProjectMetadata {
-    let sessionCacheModifiedAt: Date?
-    let sessionsIndexModifiedAt: Date?
-    let index: ProjectMetadataIndex
-}
-
-private struct SessionsIndexFile: Decodable {
-    let entries: [SessionsIndexEntry]
-}
-
-private struct SessionsIndexEntry: Decodable {
-    let sessionID: String
-    let fullPath: String
-    let summary: String?
-
-    enum CodingKeys: String, CodingKey {
-        case sessionID = "sessionId"
-        case fullPath
-        case summary
-    }
-}
-
-private struct SessionCacheFile: Decodable {
-    let entries: [String: SessionCacheEntry]
-}
-
-private struct SessionCacheEntry: Decodable {
-    let session: SessionCacheSession?
-}
-
-private struct SessionCacheSession: Decodable {
-    let actualSessionID: String?
-    let filePath: String?
-    let summary: String?
-
-    enum CodingKeys: String, CodingKey {
-        case actualSessionID = "actual_session_id"
-        case filePath = "file_path"
-        case summary
-    }
 }
