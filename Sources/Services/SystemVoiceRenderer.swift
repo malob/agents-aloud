@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import Synchronization
 
 // Turns text into PCM with `say`, which is the only way to use the Siri voice
 // the user picked in System Settings: Apple's speech APIs don't offer it.
@@ -9,35 +10,116 @@ import OSLog
 // was unreliable in use; now pausing is the player's job. The file is read while it grows, so the
 // first audio is available in about half a second whatever the length; `say`
 // renders 5-8 times faster than the result plays (macOS 27, Siri voice).
-struct SystemVoiceRenderer: Sendable {
-    static let sampleRate: Double = 48_000
+//
+// More than a third of that half second is `say` starting up, so `prepare` has
+// one running and waiting before the text is ready.
+@MainActor
+final class SystemVoiceRenderer {
+    nonisolated static let sampleRate: Double = 48_000
 
-    private static let logger = Logger(subsystem: "me.malob.agentsaloud", category: "SystemVoiceRenderer")
+    private nonisolated static let logger = Logger(subsystem: "me.malob.agentsaloud", category: "SystemVoiceRenderer")
     // Half a second of audio per buffer, however much arrived at once.
-    private static let chunkSize = Int(sampleRate) * MemoryLayout<Int16>.size / 2
+    private nonisolated static let chunkSize = Int(sampleRate) * MemoryLayout<Int16>.size / 2
 
-    // Injectable so tests can stand in a shell script for `say`.
-    var executableURL = URL(fileURLWithPath: "/usr/bin/say")
-    var arguments: @Sendable (_ wordsPerMinute: Int, _ outputPath: String) -> [String] = { wordsPerMinute, outputPath in
-        [
-            "-r", String(wordsPerMinute),
-            "-o", outputPath,
-            "--data-format=LEI16@\(Int(sampleRate))",
-            "-f", "-",
-        ]
-    }
-    var temporaryDirectory = FileManager.default.temporaryDirectory
+    typealias Arguments = (_ wordsPerMinute: Int, _ outputPath: String) -> [String]
+
+    private let executableURL: URL
+    private let arguments: Arguments
+    private let temporaryDirectory: URL
+    private let standbyLifetime: Duration
+
+    private var standby: SayProcess?
+    private var standbyExpiry: Task<Void, Never>?
 
     struct Failure: LocalizedError {
         let errorDescription: String?
     }
 
+    // Injectable so tests can stand in a shell script for `say`.
+    init(
+        executableURL: URL = URL(fileURLWithPath: "/usr/bin/say"),
+        arguments: @escaping Arguments = { wordsPerMinute, outputPath in
+            [
+                "-r", String(wordsPerMinute),
+                "-o", outputPath,
+                "--data-format=LEI16@\(Int(SystemVoiceRenderer.sampleRate))",
+                "-f", "-",
+            ]
+        },
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+        standbyLifetime: Duration = .seconds(120)
+    ) {
+        self.executableURL = executableURL
+        self.arguments = arguments
+        self.temporaryDirectory = temporaryDirectory
+        self.standbyLifetime = standbyLifetime
+    }
+
+    // Call when text is on its way. Cheap to repeat: a waiting process at the
+    // right rate is kept. One that is never used goes away after a while.
+    func prepare(wordsPerMinute: Int) {
+        if let standby, standby.wordsPerMinute == wordsPerMinute, standby.isRunning { return }
+        discardStandby()
+        guard let process = try? launch(wordsPerMinute: wordsPerMinute) else { return }
+        standby = process
+        standbyExpiry = Task { [weak self, standbyLifetime] in
+            // `say` creates its file while it waits. Claiming it now means a
+            // crash can't leave it behind.
+            while !Task.isCancelled, process.isRunning, !process.claimOutput() {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            try? await Task.sleep(for: standbyLifetime)
+            guard !Task.isCancelled else { return }
+            self?.discardStandby()
+        }
+    }
+
+    func discardStandby() {
+        standbyExpiry?.cancel()
+        standbyExpiry = nil
+        standby?.end()
+        standby = nil
+    }
+
+    private func launch(wordsPerMinute: Int) throws -> SayProcess {
+        try SayProcess(
+            executableURL: executableURL,
+            arguments: arguments,
+            wordsPerMinute: wordsPerMinute,
+            temporaryDirectory: temporaryDirectory
+        )
+    }
+
+    private func takeProcess(wordsPerMinute: Int) throws -> (process: SayProcess, wasWaiting: Bool) {
+        guard let waiting = standby, waiting.wordsPerMinute == wordsPerMinute, waiting.isRunning else {
+            discardStandby()
+            return (try launch(wordsPerMinute: wordsPerMinute), false)
+        }
+        standbyExpiry?.cancel()
+        standbyExpiry = nil
+        standby = nil
+        return (waiting, true)
+    }
+
     // Ending or cancelling the stream stops the render.
     func audio(for text: String, wordsPerMinute: Int) -> AsyncThrowingStream<Data, Error> {
-        AsyncThrowingStream { continuation in
+        let started = ContinuousClock.now
+        let taken = Result { try takeProcess(wordsPerMinute: wordsPerMinute) }
+        return AsyncThrowingStream { continuation in
             let render = Task.detached(priority: .userInitiated) {
                 do {
-                    try await self.render(text, wordsPerMinute: wordsPerMinute) { chunk in
+                    let (process, wasWaiting) = try taken.get()
+                    defer { process.end() }
+                    var isFirstChunk = true
+                    try await Self.render(text, with: process) { chunk in
+                        if isFirstChunk {
+                            isFirstChunk = false
+                            // Time to first word is the number that matters
+                            // most here. Logged at a level that persists, so a
+                            // slowdown after a macOS update can be looked up.
+                            let elapsed = started.duration(to: .now)
+                            Self.logger.notice("First audio for \(text.count, privacy: .public) characters after \(elapsed, privacy: .public) (say was waiting: \(wasWaiting, privacy: .public))")
+                        }
                         continuation.yield(chunk)
                     }
                     continuation.finish()
@@ -49,80 +131,113 @@ struct SystemVoiceRenderer: Sendable {
         }
     }
 
-    private func render(
+    private nonisolated static func render(
         _ text: String,
-        wordsPerMinute: Int,
+        with process: SayProcess,
         yield: (Data) -> Void
     ) async throws {
-        let started = ContinuousClock.now
-        let outputURL = temporaryDirectory
-            .appendingPathComponent("AgentsAloud-speech-\(UUID().uuidString).wav", isDirectory: false)
-        let process = Process()
-        let inputPipe = Pipe()
-        let errorPipe = Pipe()
-        process.executableURL = executableURL
-        process.arguments = arguments(wordsPerMinute, outputURL.path)
-        process.standardInput = inputPipe
-        process.standardError = errorPipe
-        let errorOutput = ChildOutputCollector(errorPipe)
-        defer {
-            errorOutput.stop()
-            ChildProcess.terminateThenKill(process)
-            try? FileManager.default.removeItem(at: outputURL)
-        }
-
-        try process.run()
-        // If `say` is already gone the write fails, and its exit status below
-        // explains why better than the broken pipe does.
-        ChildProcess.throwInsteadOfSigPipe(inputPipe.fileHandleForWriting)
-        try? inputPipe.fileHandleForWriting.write(contentsOf: Data(Self.withoutEmbeddedCommands(text).utf8))
-        try? inputPipe.fileHandleForWriting.close()
+        process.speak(withoutEmbeddedCommands(text))
 
         var payload = WAVPayloadReader()
-        var file: FileHandle?
-        var isFirstChunk = true
         while true {
             // Checked before reading: what is read after the exit is the end.
             let hasExited = !process.isRunning
-            if file == nil, let opened = try? FileHandle(forReadingFrom: outputURL) {
-                file = opened
-                // Both ends keep working on the open file, and nothing is left
-                // behind however this ends, a crash included.
-                try? FileManager.default.removeItem(at: outputURL)
-            }
-            if let written = try file?.readToEnd() {
-                var samples = payload.samples(in: written)[...]
-                if isFirstChunk, !samples.isEmpty {
-                    isFirstChunk = false
-                    // Time to first word is the number that matters most here.
-                    // Logged at a level that persists, so a slowdown after a
-                    // macOS update can be looked up.
-                    let elapsed = started.duration(to: .now)
-                    Self.logger.notice("First audio for \(text.count, privacy: .public) characters after \(elapsed, privacy: .public)")
-                }
+            if process.claimOutput() {
+                var samples = payload.samples(in: try process.readOutput())[...]
                 while !samples.isEmpty {
-                    yield(Data(samples.prefix(Self.chunkSize)))
-                    samples = samples.dropFirst(Self.chunkSize)
+                    yield(Data(samples.prefix(chunkSize)))
+                    samples = samples.dropFirst(chunkSize)
                 }
             }
             if hasExited { break }
             try await Task.sleep(for: .milliseconds(10))
         }
 
-        guard process.terminationReason == .exit, process.terminationStatus == 0 else {
-            let explanation = String(decoding: errorOutput.finish(), as: UTF8.self)
-                .trimmed
-                .replacingOccurrences(of: "\n", with: " ")
-            throw Failure(errorDescription: explanation.nilIfEmpty ?? "The system voice failed.")
+        guard process.succeeded else {
+            throw Failure(errorDescription: process.explanation.nilIfEmpty ?? "The system voice failed.")
         }
     }
 
     // `say` reads `[[…]]` as embedded speech commands and silently skips
     // whatever is inside, which loses wiki links and shell conditionals.
-    static func withoutEmbeddedCommands(_ text: String) -> String {
+    nonisolated static func withoutEmbeddedCommands(_ text: String) -> String {
         text
             .replacingOccurrences(of: "[[", with: "")
             .replacingOccurrences(of: "]]", with: "")
+    }
+}
+
+// One run of `say`: started, then given its text once, then read until it exits.
+//
+// @unchecked Sendable: used by one task at a time (the standby's, then the
+// render's) apart from the output handle, which both may claim.
+private final class SayProcess: @unchecked Sendable {
+    let wordsPerMinute: Int
+    private let process = Process()
+    private let input = Pipe()
+    private let errorOutput: ChildOutputCollector
+    private let outputURL: URL
+    private let output = Mutex<FileHandle?>(nil)
+
+    init(
+        executableURL: URL,
+        arguments: SystemVoiceRenderer.Arguments,
+        wordsPerMinute: Int,
+        temporaryDirectory: URL
+    ) throws {
+        self.wordsPerMinute = wordsPerMinute
+        outputURL = temporaryDirectory
+            .appendingPathComponent("AgentsAloud-speech-\(UUID().uuidString).wav", isDirectory: false)
+        let errors = Pipe()
+        errorOutput = ChildOutputCollector(errors)
+        process.executableURL = executableURL
+        process.arguments = arguments(wordsPerMinute, outputURL.path)
+        process.standardInput = input
+        process.standardError = errors
+        do {
+            try process.run()
+        } catch {
+            errorOutput.stop()
+            throw error
+        }
+        ChildProcess.throwInsteadOfSigPipe(input.fileHandleForWriting)
+    }
+
+    var isRunning: Bool { process.isRunning }
+    var succeeded: Bool { process.terminationReason == .exit && process.terminationStatus == 0 }
+    var explanation: String {
+        String(decoding: errorOutput.finish(), as: UTF8.self).trimmed.replacingOccurrences(of: "\n", with: " ")
+    }
+
+    // If `say` is already gone the write fails, and its exit status explains
+    // why better than the broken pipe does.
+    func speak(_ text: String) {
+        try? input.fileHandleForWriting.write(contentsOf: Data(text.utf8))
+        try? input.fileHandleForWriting.close()
+    }
+
+    // Opens the output as soon as `say` has created it, and deletes its name.
+    // Both ends keep working on the open file, and nothing is left behind
+    // however this ends. False while there is no file yet.
+    func claimOutput() -> Bool {
+        output.withLock { handle in
+            if handle == nil, let opened = try? FileHandle(forReadingFrom: outputURL) {
+                handle = opened
+                try? FileManager.default.removeItem(at: outputURL)
+            }
+            return handle != nil
+        }
+    }
+
+    func readOutput() throws -> Data {
+        try output.withLock { try $0?.readToEnd() } ?? Data()
+    }
+
+    func end() {
+        errorOutput.stop()
+        try? input.fileHandleForWriting.close()
+        ChildProcess.terminateThenKill(process)
+        try? FileManager.default.removeItem(at: outputURL)
     }
 }
 

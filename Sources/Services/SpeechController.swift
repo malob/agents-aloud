@@ -534,6 +534,11 @@ final class SpeechController {
         updateAutoSession()
         startRewriterIfNeeded()
         promoteNextIfReady()
+        // The next message takes seconds to rewrite, or is waiting for this
+        // one to end: time in which the voice can get ready.
+        if !pendingItems.isEmpty {
+            currentDriver.prepare(wordsPerMinute: wordsPerMinuteProvider())
+        }
     }
 
     private func cancelRewriterIfRunning() {

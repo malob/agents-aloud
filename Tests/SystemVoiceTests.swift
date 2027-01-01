@@ -6,6 +6,7 @@ import Testing
 // text on stdin. `$WAV` is a file of real (silent) audio it can copy from, so
 // the whole path runs, subprocess and player included, without a sound. Like
 // `say`, a script has to keep its output open: the renderer deletes the name.
+@MainActor
 private struct FakeSay {
     let directory: URL
     let renderer: SystemVoiceRenderer
@@ -14,7 +15,7 @@ private struct FakeSay {
     // Where the renderer puts its files, to check that none are left.
     var outputDirectory: URL { directory.appendingPathComponent("output", isDirectory: true) }
 
-    init(milliseconds: Int = 100, _ script: String) throws {
+    init(milliseconds: Int = 100, standbyLifetime: Duration = .seconds(120), _ script: String) throws {
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("AgentsAloud-FakeSay-\(UUID().uuidString)", isDirectory: true)
         let output = directory.appendingPathComponent("output", isDirectory: true)
@@ -32,13 +33,14 @@ private struct FakeSay {
         renderer = SystemVoiceRenderer(
             executableURL: URL(fileURLWithPath: "/bin/sh"),
             arguments: { _, outputPath in ["-c", fullScript, "say", outputPath] },
-            temporaryDirectory: output
+            temporaryDirectory: output,
+            standbyLifetime: standbyLifetime
         )
     }
 
     // The layout `say` writes: a padding chunk before the audio, and a data
     // size that stays zero until the file is finished.
-    static func wav(_ samples: Data) -> Data {
+    nonisolated static func wav(_ samples: Data) -> Data {
         var file = Data("RIFF".utf8) + Data(count: 4) + Data("WAVE".utf8)
         file += Data("JUNK".utf8) + Data([5, 0, 0, 0]) + Data(count: 6)
         file += Data("fmt ".utf8) + Data([16, 0, 0, 0]) + Data(count: 16)
@@ -74,9 +76,12 @@ struct WAVPayloadReaderTests {
     }
 }
 
+@MainActor
 struct SystemVoiceRendererTests {
     private func collect(_ fake: FakeSay, _ text: String = "hi") async throws -> Data {
-        try await fake.renderer.audio(for: text, wordsPerMinute: 300).reduce(into: Data()) { $0 += $1 }
+        var received = Data()
+        for try await chunk in fake.renderer.audio(for: text, wordsPerMinute: 300) { received += chunk }
+        return received
     }
 
     @Test
@@ -115,8 +120,7 @@ struct SystemVoiceRendererTests {
         }
         #expect(try fake.leftovers() == [])
 
-        var missing = fake.renderer
-        missing.executableURL = URL(fileURLWithPath: "/nonexistent/say")
+        let missing = SystemVoiceRenderer(executableURL: URL(fileURLWithPath: "/nonexistent/say"))
         await #expect(throws: (any Error).self) {
             for try await _ in missing.audio(for: "hi", wordsPerMinute: 300) {}
         }
@@ -144,6 +148,55 @@ struct SystemVoiceRendererTests {
             try String(contentsOf: fake.file("text"), encoding: .utf8)
                 == "See Project notes when  -f x  holds, not a[0]."
         )
+    }
+
+    // MARK: - A process waiting for its text
+
+    private func launches(_ fake: FakeSay) -> Int {
+        (try? String(contentsOf: fake.file("launches"), encoding: .utf8))?.split(separator: "\n").count ?? 0
+    }
+
+    @Test
+    func preparedProcessSpeaksTheText() async throws {
+        // Keeps the one file open, as `say` does.
+        let fake = try FakeSay(#"echo run >> "$DIR/launches"; exec 3> "$1"; cat > "$DIR/text"; cat "$WAV" >&3"#)
+        defer { fake.cleanup() }
+        for _ in 1...3 { fake.renderer.prepare(wordsPerMinute: 300) }
+        try await waitUntil { self.launches(fake) == 1 }
+        // Its file is already out of sight while it waits.
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try fake.leftovers() == [])
+
+        #expect(try await collect(fake, "the text") == fake.samples)
+        #expect(launches(fake) == 1)
+        #expect(try String(contentsOf: fake.file("text"), encoding: .utf8) == "the text")
+        // Used up: the next one starts its own.
+        #expect(try await collect(fake, "more") == fake.samples)
+        #expect(launches(fake) == 2)
+    }
+
+    @Test
+    func processWaitingAtAnotherRateIsReplaced() async throws {
+        let fake = try FakeSay(#"echo run >> "$DIR/launches"; exec 3> "$1"; cat > /dev/null; cat "$WAV" >&3"#)
+        defer { fake.cleanup() }
+        fake.renderer.prepare(wordsPerMinute: 200)
+        try await waitUntil { self.launches(fake) == 1 }
+        #expect(try await collect(fake) == fake.samples)
+        #expect(launches(fake) == 2)
+    }
+
+    @Test
+    func unusedProcessGoesAway() async throws {
+        let fake = try FakeSay(
+            standbyLifetime: .milliseconds(200),
+            #"trap 'touch "$DIR/stopped"; exit 0' TERM; : > "$1"; while :; do sleep 0.05; done"#
+        )
+        defer { fake.cleanup() }
+        fake.renderer.prepare(wordsPerMinute: 300)
+        try await waitUntil(timeout: .seconds(3)) {
+            FileManager.default.fileExists(atPath: fake.file("stopped").path)
+        }
+        #expect(try fake.leftovers() == [])
     }
 }
 
@@ -192,27 +245,32 @@ struct SystemVoiceBackendDriverTests {
 
     @Test
     func pausingHoldsThePlaceHoweverLong() async throws {
-        let fake = try FakeSay(milliseconds: 1_000, copiesEverything)
+        let fake = try FakeSay(milliseconds: 2_000, copiesEverything)
         defer { fake.cleanup() }
-        let driver = SystemVoiceBackendDriver(renderer: fake.renderer)
+        let player = StreamingAudioPlayer()
+        let driver = SystemVoiceBackendDriver(
+            renderer: fake.renderer,
+            playback: StreamedSpeechPlayback(player: player)
+        )
         let recorder = EventRecorder()
         let request = request()
         let started = ContinuousClock.now
 
         try driver.start(request: request, eventHandler: recorder.record)
+        try await waitUntil { (player.position ?? 0) > 0 }
         for _ in 1...3 {
-            try await Task.sleep(for: .milliseconds(200))
+            try await Task.sleep(for: .milliseconds(100))
             driver.pause()
-            // Longer than all the audio that is left.
-            try await Task.sleep(for: .milliseconds(1_200))
-            #expect(recorder.ended == nil)
+            let position = try #require(player.position)
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(player.position == position)
             driver.resume()
         }
         try await waitUntil(timeout: .seconds(5)) { recorder.ended != nil }
 
-        // A second of audio plus 3.6 paused: nothing skipped, nothing repeated.
+        // Two seconds of audio plus 2.1 paused: nothing skipped, nothing repeated.
         let elapsed = started.duration(to: try #require(recorder.ended))
-        #expect(elapsed > .milliseconds(4_550))
+        #expect(elapsed > .milliseconds(4_050))
         #expect(elapsed < .milliseconds(6_500))
         #expect(recorder.events.last == .didFinish(request.playbackID))
     }

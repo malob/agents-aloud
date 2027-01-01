@@ -46,6 +46,10 @@ extension Error {
     }
 }
 
+extension SpeechBackendDriver {
+    func prepare(wordsPerMinute: Int) {}
+}
+
 @MainActor
 protocol SpeechBackendDriver: AnyObject {
     var availableVoices: [SpeechVoiceOption] { get }
@@ -55,6 +59,9 @@ protocol SpeechBackendDriver: AnyObject {
         request: SpeechRequest,
         eventHandler: @escaping @MainActor @Sendable (SpeechDriverEvent) -> Void
     ) throws
+    // A message is on its way, so get whatever takes time to start going.
+    // May be called often, and isn't a promise that `start` follows.
+    func prepare(wordsPerMinute: Int)
     func pause()
     func resume()
     // Within the current message, backward if negative.

@@ -256,8 +256,8 @@ struct StreamingAudioPlayerTests {
         speech.player.jump(by: 30)
         #expect(!speech.hasFinished)
         // Back again before the rest arrives.
-        speech.player.jump(by: -30)
-        #expect(try #require(speech.player.position) < 0.5)
+        speech.player.jump(by: -60)
+        #expect(try #require(speech.player.position) < 0.2)
         speech.player.jump(by: 30)
         speech.continuation.finish()
         try await waitUntil { speech.hasFinished }

@@ -268,6 +268,7 @@ final class StreamingAudioPlayer {
             onError: onError
         )
         state = .playing(session)
+        OutputWarmUp.shared.begin(for: ObjectIdentifier(self))
 
         let sessionID = session.id
         session.consumeTask = Task { @MainActor [weak self] in
@@ -287,6 +288,7 @@ final class StreamingAudioPlayer {
         guard case let .playing(session) = state else { return }
         synchronizer.rate = 0
         state = .paused(session)
+        OutputWarmUp.shared.end(for: ObjectIdentifier(self))
     }
 
     func resume() {
@@ -441,6 +443,7 @@ final class StreamingAudioPlayer {
         guard !session.clockStarted, session.receivedSamples > 0 else { return }
         session.clockStarted = true
         synchronizer.setRate(Float(session.playbackRate), time: .zero)
+        OutputWarmUp.shared.end(for: ObjectIdentifier(self))
     }
 
     private func markStreamEnded(sessionID: Int) {
@@ -584,6 +587,7 @@ final class StreamingAudioPlayer {
         if let session = state.session {
             session.consumeTask?.cancel()
             session.endWatchdog?.cancel()
+            OutputWarmUp.shared.end(for: ObjectIdentifier(self))
             if let observer = session.boundaryObserver {
                 synchronizer.removeTimeObserver(observer)
                 session.boundaryObserver = nil
@@ -596,7 +600,7 @@ final class StreamingAudioPlayer {
 
     // MARK: - CoreMedia plumbing
 
-    nonisolated private static func makePCMFormatDescription(sampleRate: Double) -> CMAudioFormatDescription? {
+    nonisolated fileprivate static func makePCMFormatDescription(sampleRate: Double) -> CMAudioFormatDescription? {
         var asbd = AudioStreamBasicDescription(
             mSampleRate: sampleRate,
             mFormatID: kAudioFormatLinearPCM,
@@ -622,7 +626,7 @@ final class StreamingAudioPlayer {
         return status == noErr ? formatDescription : nil
     }
 
-    nonisolated private static func makeSampleBuffer(
+    nonisolated fileprivate static func makeSampleBuffer(
         from data: Data,
         frameCount: Int,
         format: CMAudioFormatDescription,
@@ -673,5 +677,62 @@ final class StreamingAudioPlayer {
             sampleBufferOut: &sampleBuffer
         )
         return status == noErr ? sampleBuffer : nil
+    }
+}
+
+// Plays silence so the output device is already running when speech arrives.
+//
+// Starting a device takes time, and AirPods are the worst: sound came 0.4s
+// after the audio from a standstill, 0.2s when something was already playing
+// (measured 2026-12-31). Making the audio takes longer than that, so starting
+// both at once hides the delay.
+//
+// Players share one, because they share the device. It must not outlive the
+// wait for audio: a running device keeps the Mac from sleeping.
+//
+// @unchecked Sendable: everything happens on `queue`, which also keeps the
+// start of the device off the main thread.
+private final class OutputWarmUp: @unchecked Sendable {
+    static let shared = OutputWarmUp()
+
+    private let queue = DispatchQueue(label: "me.malob.agentsaloud.output-warm-up", qos: .userInitiated)
+    private var waitingPlayers: Set<ObjectIdentifier> = []
+    private var silence: (renderer: AVSampleBufferAudioRenderer, synchronizer: AVSampleBufferRenderSynchronizer)?
+
+    func begin(for player: ObjectIdentifier) {
+        queue.async {
+            self.waitingPlayers.insert(player)
+            if self.silence == nil { self.start() }
+        }
+    }
+
+    func end(for player: ObjectIdentifier) {
+        queue.async {
+            self.waitingPlayers.remove(player)
+            guard self.waitingPlayers.isEmpty, let silence = self.silence else { return }
+            silence.synchronizer.rate = 0
+            silence.renderer.flush()
+            self.silence = nil
+        }
+    }
+
+    private func start() {
+        // One second is enough: the clock keeps the device running after it.
+        let sampleRate = 48_000.0
+        let samples = Data(count: Int(sampleRate) * MemoryLayout<Int16>.size)
+        guard let format = StreamingAudioPlayer.makePCMFormatDescription(sampleRate: sampleRate),
+              let buffer = StreamingAudioPlayer.makeSampleBuffer(
+                  from: samples,
+                  frameCount: samples.count / MemoryLayout<Int16>.size,
+                  format: format,
+                  presentationSamples: 0,
+                  sampleRate: sampleRate
+              ) else { return }
+        let renderer = AVSampleBufferAudioRenderer()
+        let synchronizer = AVSampleBufferRenderSynchronizer()
+        synchronizer.addRenderer(renderer)
+        renderer.enqueue(buffer)
+        synchronizer.setRate(1, time: .zero)
+        silence = (renderer, synchronizer)
     }
 }

@@ -778,6 +778,25 @@ struct SpeechControllerTests {
         #expect(controller.queue.isEmpty)
     }
 
+    @Test
+    @MainActor
+    func voiceGetsReadyWhileAMessageIsBeingRewritten() async throws {
+        let processor = ControllableSpeechTextProcessor()
+        let (controller, fakeDriver) = makeController(processor: processor)
+        controller.insertAuto(messageID: "m1", sourceText: "M1", sessionID: "s")
+        try await waitUntil { processor.pendingCount == 1 }
+        #expect(fakeDriver.prepareCallCount > 0)
+        #expect(fakeDriver.startedRequests.isEmpty)
+
+        // With nothing else coming there is nothing to get ready for.
+        processor.releaseAll()
+        try await waitUntil { controller.currentMessageID == "m1" }
+        let count = fakeDriver.prepareCallCount
+        controller.pause()
+        controller.resume()
+        #expect(fakeDriver.prepareCallCount == count)
+    }
+
     // MARK: - Failures that would use up the queue
 
     @MainActor

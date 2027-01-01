@@ -11,11 +11,11 @@ final class SystemVoiceBackendDriver: SpeechBackendDriver {
     private let playback: StreamedSpeechPlayback
 
     init(
-        renderer: SystemVoiceRenderer = SystemVoiceRenderer(),
-        playback: StreamedSpeechPlayback = StreamedSpeechPlayback()
+        renderer: SystemVoiceRenderer? = nil,
+        playback: StreamedSpeechPlayback? = nil
     ) {
-        self.renderer = renderer
-        self.playback = playback
+        self.renderer = renderer ?? SystemVoiceRenderer()
+        self.playback = playback ?? StreamedSpeechPlayback()
     }
 
     var availableVoices: [SpeechVoiceOption] { [] }
@@ -34,6 +34,7 @@ final class SystemVoiceBackendDriver: SpeechBackendDriver {
         )
     }
 
+    func prepare(wordsPerMinute: Int) { renderer.prepare(wordsPerMinute: wordsPerMinute) }
     func pause() { playback.pause() }
     func resume() { playback.resume() }
     func jump(by seconds: Double) { playback.jump(by: seconds) }
