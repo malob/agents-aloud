@@ -765,7 +765,9 @@ Sources/
   are needed to beat plain `say` (0.37 s against 0.47 s on the built-in
   speakers, 0.48 s against 0.60 s on AirPods, 2026-12-31):
   - A `say` is started as soon as a message is queued and waits for its text
-    (`SpeechBackendDriver.prepare`). It exits if unused for two minutes.
+    (`SpeechBackendDriver.prepare`). It exits once nobody has asked for it for
+    two minutes, so `SpeechController` asks every minute while anything is
+    queued: a long message, a pause or a Hold can outlast any fixed time.
   - Silence plays from the start of an utterance until its audio arrives, so
     the output device is already running (`OutputWarmUp`). One is shared by all
     players: giving each its own made their audio calls queue up behind each

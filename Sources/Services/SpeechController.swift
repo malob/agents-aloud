@@ -145,6 +145,13 @@ final class SpeechController {
     @ObservationIgnored private var rewriteTasks: [String: Task<Void, Never>] = [:]
     private static let maximumRewrites = 2
 
+    // Asks for the voice to be kept ready again and again while anything is
+    // queued, because a driver stops once nobody has asked for two minutes and
+    // the next message can be further off than that: behind a long one, a
+    // pause or a Hold.
+    @ObservationIgnored private var voiceReadiness: Task<Void, Never>?
+    private let voiceReadinessInterval: Duration
+
     // Gate on auto (Live Speak) promotion: "sessions can't interrupt
     // me while I work." Deliberately NOT a playback state — engaging
     // it never touches the current utterance, and pause / resume /
@@ -199,16 +206,19 @@ final class SpeechController {
         elevenLabsDriver: ElevenLabsBackendDriver = ElevenLabsBackendDriver(
             client: ElevenLabsClient(apiKey: "")
         ),
-        speechTextProcessor: any SpeechTextProcessor = PassthroughSpeechProcessor()
+        speechTextProcessor: any SpeechTextProcessor = PassthroughSpeechProcessor(),
+        voiceReadinessInterval: Duration = .seconds(60)
     ) {
         self.systemVoiceDriver = systemVoiceDriver
         self.elevenLabsDriver = elevenLabsDriver
         self.speechTextProcessor = speechTextProcessor
+        self.voiceReadinessInterval = voiceReadinessInterval
     }
 
     deinit {
         playbackErrorDismissTask?.cancel()
         rewriteTasks.values.forEach { $0.cancel() }
+        voiceReadiness?.cancel()
     }
 
     // Called by AppModel when the user toggles the optimization mode in
@@ -554,10 +564,20 @@ final class SpeechController {
         updateAutoSession()
         startRewritesIfNeeded()
         promoteNextIfReady()
-        // The next message takes seconds to rewrite, or is waiting for this
-        // one to end: time in which the voice can get ready.
-        if !pendingItems.isEmpty {
-            currentDriver.prepare(wordsPerMinute: wordsPerMinuteProvider())
+        keepVoiceReady()
+    }
+
+    // The next message takes seconds to rewrite, or is waiting for this one to
+    // end: time in which the voice can get ready.
+    private func keepVoiceReady() {
+        voiceReadiness?.cancel()
+        voiceReadiness = nil
+        guard !pendingItems.isEmpty else { return }
+        currentDriver.prepare(wordsPerMinute: wordsPerMinuteProvider())
+        voiceReadiness = Task { [weak self, voiceReadinessInterval] in
+            try? await Task.sleep(for: voiceReadinessInterval)
+            guard !Task.isCancelled else { return }
+            self?.keepVoiceReady()
         }
     }
 

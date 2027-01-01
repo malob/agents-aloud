@@ -186,6 +186,27 @@ struct SystemVoiceRendererTests {
     }
 
     @Test
+    func askingAgainKeepsTheProcessWaiting() async throws {
+        let fake = try FakeSay(
+            standbyLifetime: .milliseconds(1_500),
+            #"trap 'touch "$DIR/stopped"; exit 0' TERM; echo run >> "$DIR/launches"; : > "$1"; while :; do sleep 0.05; done"#
+        )
+        defer { fake.cleanup() }
+        let start = ContinuousClock.now
+        while ContinuousClock.now - start < .milliseconds(2_500) {
+            fake.renderer.prepare(wordsPerMinute: 300)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(launches(fake) == 1)
+        #expect(!FileManager.default.fileExists(atPath: fake.file("stopped").path))
+
+        // Nobody is asking any more.
+        try await waitUntil(timeout: .seconds(5)) {
+            FileManager.default.fileExists(atPath: fake.file("stopped").path)
+        }
+    }
+
+    @Test
     func unusedProcessGoesAway() async throws {
         let fake = try FakeSay(
             standbyLifetime: .milliseconds(200),
