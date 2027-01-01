@@ -216,7 +216,7 @@ private final class EventRecorder {
 
 // The time limit turns a stalled audio clock (no output device) into a failure
 // instead of a hang, as in StreamingAudioPlayerTests.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(1)), .playsAudio)
 @MainActor
 struct SystemVoiceBackendDriverTests {
     private func request(_ text: String = "hi") -> SpeechRequest {

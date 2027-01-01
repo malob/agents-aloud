@@ -151,3 +151,51 @@ final class ControllableSpeechTextProcessor: SpeechTextProcessor {
 
     var pendingCount: Int { waiters.count }
 }
+
+// For tests that play audio through the system, silent or not. Each player
+// keeps the main thread waiting on the audio server, and with dozens at once
+// it was gone for up to a second at a time, long enough for unrelated tests to
+// time out.
+struct PlaysAudio: SuiteTrait, TestTrait, TestScoping {
+    private static let limit = Limit(4)
+    let isRecursive = true
+
+    func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? {
+        testCase == nil ? nil : self
+    }
+
+    func provideScope(
+        for test: Test,
+        testCase: Test.Case?,
+        performing function: @Sendable () async throws -> Void
+    ) async throws {
+        await Self.limit.enter()
+        do {
+            try await function()
+        } catch {
+            await Self.limit.leave()
+            throw error
+        }
+        await Self.limit.leave()
+    }
+
+    private actor Limit {
+        private var free: Int
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        init(_ count: Int) { free = count }
+
+        func enter() async {
+            if free > 0 { free -= 1; return }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func leave() {
+            if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
+        }
+    }
+}
+
+extension Trait where Self == PlaysAudio {
+    static var playsAudio: Self { PlaysAudio() }
+}

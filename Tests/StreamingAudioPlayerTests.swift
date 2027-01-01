@@ -9,7 +9,7 @@ import Testing
 // tasks, some CI) the clock stalls and the await would hang the suite
 // forever — Swift Testing has no default per-test timeout. The time
 // limit converts that hang into a diagnosable failure.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(1)), .playsAudio)
 struct StreamingAudioPlayerTests {
     // 0.1s of 44.1kHz mono 16-bit silence. Audibly nothing; safe to run
     // during `swift test` without speaker noise.

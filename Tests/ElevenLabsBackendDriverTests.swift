@@ -55,6 +55,7 @@ private final class EventRecorder {
     }
 }
 
+@Suite(.playsAudio)
 struct ElevenLabsBackendDriverTests {
     private func silencePCM(milliseconds: Int) -> Data {
         let sampleCount = (44_100 * milliseconds) / 1000

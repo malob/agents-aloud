@@ -5,15 +5,25 @@ import Testing
 
 // The system log is readable by every admin on the Mac and ends up in
 // diagnostic reports, so it's no place for anyone's conversations.
+//
+// One at a time, and on a thread of its own: reading the log takes a second or
+// more, and doing that on the threads tasks share held up every other test.
+@Suite(.serialized)
 struct RewriterLoggingTests {
-    private func logged(since start: Date) throws -> [String] {
-        let store = try OSLogStore(scope: .currentProcessIdentifier)
-        return try store
-            .getEntries(
-                at: store.position(date: start),
-                matching: NSPredicate(format: "subsystem == %@", "me.malob.agentsaloud")
-            )
-            .map(\.composedMessage)
+    private func logged(since start: Date) async throws -> [String] {
+        try await withCheckedThrowingContinuation { continuation in
+            Thread.detachNewThread {
+                continuation.resume(with: Result {
+                    let store = try OSLogStore(scope: .currentProcessIdentifier)
+                    return try store
+                        .getEntries(
+                            at: store.position(date: start),
+                            matching: NSPredicate(format: "subsystem == %@", "me.malob.agentsaloud")
+                        )
+                        .map(\.composedMessage)
+                })
+            }
+        }
     }
 
     private func withFakeCLI(_ body: String, _ test: (URL) async throws -> Void) async throws {
@@ -32,29 +42,40 @@ struct RewriterLoggingTests {
 
     private static let agentMessage = #"{"type":"item.completed","item":{"type":"agent_message","text":"MARKER"}}"#
 
-    @Test(arguments: [
+    private static let scripts = [
         "echo 'MARKER'; echo 'MARKER' >&2; exit 3",
         "echo '\(agentMessage)'; echo 'MARKER' >&2; exit 3",
         #"echo '{"type":"turn.failed","error":{"message":"MARKER"}}'; echo 'MARKER' >&2; exit 3"#,
         #"echo '{"type":"error","message":"unexpected status 503 (MARKER)"}'; exec sleep 5"#,
         "echo '\(agentMessage)'; echo '{\"type\":\"turn.completed\"}'; echo 'MARKER' >&2; exit 3",
-    ])
-    func neitherTheMessageNorTheOutputIsLogged(script: String) async throws {
+    ]
+
+    @Test
+    func neitherTheMessageNorTheOutputIsLogged() async throws {
         let start = Date()
         let marker = "private-\(UUID().uuidString)"
-        let length = Int.random(in: 3_000...7_000)
-        try await withFakeCLI(script.replacingOccurrences(of: "MARKER", with: marker)) { scriptURL in
-            let text = message(length: length, marker: marker)
-            _ = await CodexCLISpeechProcessor(binaryLocator: { scriptURL }).rewrite(text: text)
-            _ = await ClaudeCLISpeechProcessor(timeLimit: 1, binaryLocator: { scriptURL }).rewrite(text: text)
+        let firstLength = Int.random(in: 3_000...6_900)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for (index, script) in Self.scripts.enumerated() {
+                group.addTask {
+                    try await withFakeCLI(script.replacingOccurrences(of: "MARKER", with: marker)) { scriptURL in
+                        let text = message(length: firstLength + index, marker: marker)
+                        _ = await CodexCLISpeechProcessor(binaryLocator: { scriptURL }).rewrite(text: text)
+                        _ = await ClaudeCLISpeechProcessor(timeLimit: 1, binaryLocator: { scriptURL }).rewrite(text: text)
+                    }
+                }
+            }
+            try await group.waitForAll()
         }
         // The background reaper logs a moment after the rewrite returns.
         try await Task.sleep(for: .milliseconds(300))
 
-        let messages = try logged(since: start)
+        let messages = try await logged(since: start)
         #expect(!messages.contains { $0.contains(marker) })
-        // Still useful: both runs are there, with their size.
-        #expect(messages.filter { $0.contains("\(length) characters in") }.count == 2)
+        // Still useful: both runs of each are there, with their size.
+        for index in Self.scripts.indices {
+            #expect(messages.filter { $0.contains("\(firstLength + index) characters in") }.count == 2)
+        }
     }
 
     @Test
@@ -75,7 +96,7 @@ struct RewriterLoggingTests {
                 _ = await rewrite.value
             }
         }
-        let messages = try logged(since: start)
+        let messages = try await logged(since: start)
         #expect(!messages.contains { $0.contains(marker) || $0.contains("\(length)") })
     }
 }
