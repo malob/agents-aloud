@@ -363,16 +363,17 @@ struct ClaudeTranscriptParserTests {
     }
 
     @Test
-    func syntheticFillerIsHiddenButErrorsAndQuotesOfItAreNot() {
+    func fillerIsHiddenButErrorsAndQuotesOfItAreNot() {
         func line(_ id: String, model: String, _ text: String) -> String {
             "{\"type\":\"assistant\",\"uuid\":\"\(id)\",\"timestamp\":\"2026-12-31T20:00:00.000Z\",\"sessionId\":\"s\",\"message\":{\"role\":\"assistant\",\"model\":\"\(model)\",\"content\":[{\"type\":\"text\",\"text\":\"\(text)\"}]}}"
         }
         let transcript = [
             line("filler", model: "<synthetic>", "No response requested."),
             line("error", model: "<synthetic>", "API Error: 500"),
-            line("real", model: "claude-opus-5-6", "No response requested."),
+            line("model-filler", model: "claude-opus-5-6", "No response requested."),
+            line("quote", model: "claude-opus-5-6", "It said: No response requested."),
         ].joined(separator: "\n")
-        #expect(ClaudeTranscriptParser.parseTranscript(transcript).map(\.id) == ["error", "real"])
+        #expect(ClaudeTranscriptParser.parseTranscript(transcript).map(\.id) == ["error", "quote"])
     }
 
     @Test
@@ -395,5 +396,61 @@ struct ClaudeTranscriptParserTests {
         #expect(try prompt("Why do I see \(reminder) here?") == ["Why do I see \(reminder) here?"])
         #expect(try prompt("<system-reminder>never closed") == ["<system-reminder>never closed"])
         #expect(try prompt("  spaced prompt") == ["spaced prompt"])
+    }
+
+    // Claude Code writes each content block as its own record; the records of
+    // one API message share its ID.
+    private func assistantRecord(
+        _ uuid: String,
+        messageID: String,
+        stopReason: String = "tool_use",
+        content: String,
+        second: Int
+    ) -> String {
+        #"{"type":"assistant","uuid":"\#(uuid)","timestamp":"2026-12-31T17:00:\#(String(format: "%02d", second))Z","sessionId":"s","message":{"id":"\#(messageID)","role":"assistant","stop_reason":"\#(stopReason)","content":[\#(content)]}}"#
+    }
+
+    private func textBlock(_ text: String) -> String {
+        #"{"type":"text","text":"\#(text)"}"#
+    }
+
+    private let questionBlock = #"{"type":"tool_use","id":"t","name":"AskUserQuestion","input":{"questions":[{"question":"Which color?","header":"Color","multiSelect":false,"options":[{"label":"Red","description":"Stands out"},{"label":"Blue","description":""}]},{"question":"Ship today?","header":"Ship","options":[]}]}}"#
+
+    @Test
+    func questionsAndTheTextLeadingIntoThemAreForTheUser() {
+        let messages = ClaudeTranscriptParser.parseTranscript([
+            assistantRecord("narration", messageID: "m1", content: textBlock("Checking the palette."), second: 1),
+            assistantRecord("call", messageID: "m1", content: #"{"type":"tool_use","id":"t0","name":"Bash","input":{"command":"ls"}}"#, second: 2),
+            assistantRecord("lead-in", messageID: "m2", content: textBlock("Both would work."), second: 3),
+            assistantRecord("question", messageID: "m2", content: questionBlock, second: 4),
+        ].joined(separator: "\n"))
+
+        #expect(messages.map(\.id) == ["narration", "lead-in", "question"])
+        #expect(messages.map(\.isIntermediate) == [true, false, false])
+        #expect(messages.last?.text == "Which color?\n1. Red: Stands out\n2. Blue\n\nShip today?")
+    }
+
+    @Test
+    func malformedQuestionDoesNotHideTheTextBesideIt() {
+        let messages = ClaudeTranscriptParser.parseTranscript(assistantRecord(
+            "mixed",
+            messageID: "m1",
+            content: textBlock("Quick one.") + #",{"type":"tool_use","id":"t","name":"AskUserQuestion","input":{"questions":"oops"}}"#,
+            second: 1
+        ))
+
+        #expect(messages.map(\.text) == ["Quick one."])
+    }
+
+    @Test
+    func fullAnswersGivenMidTurnAreForTheUser() {
+        let limit = ClaudeTranscriptParser.fullAnswerLength
+        let messages = ClaudeTranscriptParser.parseTranscript([
+            assistantRecord("short", messageID: "m1", content: textBlock(String(repeating: "a", count: limit - 1)), second: 1),
+            assistantRecord("full", messageID: "m2", content: textBlock(String(repeating: "a", count: limit)), second: 2),
+            assistantRecord("end", messageID: "m3", stopReason: "end_turn", content: textBlock("Done."), second: 3),
+        ].joined(separator: "\n"))
+
+        #expect(messages.map(\.isIntermediate) == [true, false, false])
     }
 }

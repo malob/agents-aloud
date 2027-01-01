@@ -466,6 +466,48 @@ struct ClaudeStorageServiceTests {
         #expect(messages.allSatisfy { !$0.isIntermediate })
     }
 
+    @Test(arguments: [false, true])
+    func leadInWaitsForTheQuestionWrittenAfterIt(cachesFirst: Bool) async throws {
+        // The text and the question it leads into are separate records. A
+        // load that lands between the two can't tell the text from narration,
+        // so it must leave it for the next one instead of deciding early.
+        let fileManager = FileManager.default
+        let temporaryRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectsRoot = temporaryRoot.appendingPathComponent("projects", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl", isDirectory: false)
+        try fileManager.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+        let prompt = #"{"type":"user","uuid":"prompt","timestamp":"2026-12-31T17:00:00Z","sessionId":"session-1","cwd":"/tmp/demo","message":{"role":"user","content":"Pick a color."}}"# + "\n"
+        let leadIn = #"{"type":"assistant","uuid":"lead-in","timestamp":"2026-12-31T17:00:01Z","sessionId":"session-1","message":{"id":"m1","role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"Both would work."}]}}"# + "\n"
+        let question = #"{"type":"assistant","uuid":"question","timestamp":"2026-12-31T17:00:02Z","sessionId":"session-1","message":{"id":"m1","role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t","name":"AskUserQuestion","input":{"questions":[{"question":"Red or blue?","options":[]}]}}]}}"# + "\n"
+
+        try prompt.write(to: transcriptURL, atomically: true, encoding: .utf8)
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        let session = try #require(try await service.loadSessions().first)
+        func load() async throws -> [String] {
+            try await service.loadTranscript(for: session, filterToFinalOnly: true).messages.map(\.id)
+        }
+        func append(_ text: String, second: Double) throws {
+            let handle = try FileHandle(forWritingTo: transcriptURL)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(text.utf8))
+            try fileManager.setAttributes(
+                [.modificationDate: Date().addingTimeInterval(second)],
+                ofItemAtPath: transcriptURL.path
+            )
+        }
+
+        if cachesFirst { #expect(try await load() == ["prompt"]) }
+        try append(leadIn, second: 10)
+        #expect(try await load() == ["prompt"])
+        try append(question, second: 20)
+        #expect(try await load() == ["prompt", "lead-in", "question"])
+    }
+
     // Generate a synthetic transcript with `messageCount` user/assistant
     // messages alternating, all timestamped sequentially so the parser's
     // chronological sort is well-defined. IDs are msg-0, msg-1, … so

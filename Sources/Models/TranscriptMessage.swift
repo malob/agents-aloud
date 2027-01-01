@@ -91,12 +91,10 @@ struct TranscriptMessage: Identifiable, Hashable {
     let content: Content
     let timestamp: Date
     let sessionID: String
-    // True when this is an assistant message that ended its turn by
-    // calling a tool (Claude `stop_reason == "tool_use"`) or that's
-    // marked as a non-final phase (Codex `phase != "final_answer"`).
-    // Intermediate assistant messages are noisy work-in-progress
-    // chatter relative to natural turn-ends; the storage layer
-    // optionally filters them out before applying the display cap.
+    // True for assistant messages that narrate work in progress rather than
+    // tell the user something: each parser decides, from what its source
+    // records (see ClaudeTranscriptParser and CodexTranscriptParser). The
+    // storage layer optionally drops them before applying the display cap.
     // Always false for user messages.
     let isIntermediate: Bool
 
@@ -114,6 +112,10 @@ struct TranscriptMessage: Identifiable, Hashable {
         self.timestamp = timestamp
         self.sessionID = sessionID
         self.isIntermediate = isIntermediate
+    }
+
+    func markedForUser() -> TranscriptMessage {
+        TranscriptMessage(id: id, role: role, text: text, timestamp: timestamp, sessionID: sessionID)
     }
 
     var text: String {

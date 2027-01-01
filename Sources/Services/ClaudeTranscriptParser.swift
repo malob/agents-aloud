@@ -14,6 +14,8 @@ enum ClaudeTranscriptParser {
             let dateParsers = ISO8601DateParsers()
             var messages: [TranscriptMessage] = []
             var droppedLineCount = 0
+            var questionMessageIDs: Set<String> = []
+            var messageIDsByUUID: [TranscriptMessage.ID: String] = [:]
 
             for lineSlice in jsonLines(in: rawTranscript) {
                 guard let data = String(lineSlice).data(using: .utf8),
@@ -48,6 +50,26 @@ enum ClaudeTranscriptParser {
                 }
 
                 messages.append(message)
+                if let messageID = entry.message?.id {
+                    messageIDsByUUID[message.id] = messageID
+                    if entry.message?.content.questionText != nil {
+                        questionMessageIDs.insert(messageID)
+                    }
+                }
+            }
+
+            // Each content block is a record of its own, so the explanation
+            // before a question is only recognizable once the question itself
+            // has been read. The two share the API message's ID.
+            if !questionMessageIDs.isEmpty {
+                messages = messages.map { message in
+                    guard message.isIntermediate,
+                          let messageID = messageIDsByUUID[message.id],
+                          questionMessageIDs.contains(messageID) else {
+                        return message
+                    }
+                    return message.markedForUser()
+                }
             }
 
             logDroppedLineCount(droppedLineCount, operation: "parse")
@@ -199,6 +221,28 @@ enum ClaudeTranscriptParser {
         return false
     }
 
+    // How much of `data` (complete lines) can be parsed for good. Text that
+    // precedes a tool call is written just before the call's own record, and
+    // parseTranscript needs both to tell whether the text leads into a
+    // question. When a read lands between them, the text is left for the next.
+    static func settledByteCount(of data: Data) -> Int {
+        let decoder = JSONDecoder()
+        var end = data.endIndex
+        while end > data.startIndex {
+            let lineEnd = data[..<end].last == 0x0A ? data.index(before: end) : end
+            let lineStart = data[..<lineEnd].lastIndex(of: 0x0A).map(data.index(after:)) ?? data.startIndex
+            guard let entry = try? decoder.decode(TranscriptLine.self, from: Data(data[lineStart..<lineEnd])),
+                  entry.type == "assistant",
+                  let envelope = entry.message,
+                  envelope.stopReason == "tool_use",
+                  !envelope.content.callsTool else {
+                break
+            }
+            end = lineStart
+        }
+        return data.distance(from: data.startIndex, to: end)
+    }
+
     // Splits on "\n" alone. Character.isNewline also matches U+2028, U+2029
     // and U+0085, which JSON allows unescaped inside strings, so using it cut
     // such a record in two and dropped the message.
@@ -206,12 +250,20 @@ enum ClaudeTranscriptParser {
         rawTranscript.split(separator: "\n")
     }
 
-    // Filler Claude Code records under a synthetic model when a resumed or
-    // interrupted turn needs an assistant entry. Nobody said it, so it is
+    // Filler written when a turn needs a reply but there is nothing to say,
+    // by Claude Code under a synthetic model or by the model itself. It is
     // neither shown nor spoken. Other synthetic messages (API errors, usage
     // limits) tell the user why a session stopped and stay visible.
-    private static let syntheticModel = "<synthetic>"
-    private static let syntheticFiller = "No response requested."
+    private static let filler = "No response requested."
+
+    // Text written on the way to a tool call is usually narration ("now I'll
+    // check this file"), but sometimes it is a full answer that the agent
+    // follows with more work. Nothing in the transcript tells them apart, so
+    // length decides. In a labelled sample of real messages, most at or above
+    // this many characters (about 75 words) mattered to the user and few were
+    // narration; shorter ones that mattered were nearly always repeated in the
+    // turn's last message.
+    static let fullAnswerLength = 450
 
     private static func makeTranscriptMessage(
         from entry: TranscriptLine,
@@ -246,13 +298,13 @@ enum ClaudeTranscriptParser {
             )
 
         case ("assistant", "assistant"):
-            let joinedText = envelope.content.assistantTextSegments
+            let question = envelope.content.questionText
+            let joinedText = (envelope.content.assistantTextSegments + [question].compactMap(\.self))
                 .map(\.trimmed)
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n\n")
 
-            guard let text = joinedText.trimmedNonEmpty,
-                  !(envelope.model == syntheticModel && text == syntheticFiller) else {
+            guard let text = joinedText.trimmedNonEmpty, text != filler else {
                 return nil
             }
 
@@ -263,6 +315,8 @@ enum ClaudeTranscriptParser {
                 timestamp: timestamp,
                 sessionID: entry.sessionID ?? "",
                 isIntermediate: envelope.stopReason == "tool_use"
+                    && question == nil
+                    && text.count < fullAnswerLength
             )
 
         default:
@@ -384,19 +438,20 @@ private struct TranscriptLine: Decodable {
 }
 
 private struct TranscriptEnvelope: Decodable {
+    // The API message's ID, shared by the records its content blocks are
+    // split into.
+    let id: String?
     let role: String?
     let content: TranscriptContent
-    // Anthropic API stop reason; `tool_use` means the model ended
-    // this turn by calling a tool (more turns coming). Other values
-    // (`end_turn`, `stop_sequence`, `max_tokens`, nil) all represent
-    // model-finished states and are treated as final for display.
+    // Anthropic API stop reason; `tool_use` means the model stopped to call
+    // a tool and will carry on. Other values (`end_turn`, `stop_sequence`,
+    // `max_tokens`, nil) all mean the turn is over.
     let stopReason: String?
-    let model: String?
 
     enum CodingKeys: String, CodingKey {
+        case id
         case role
         case content
-        case model
         case stopReason = "stop_reason"
     }
 }
@@ -489,9 +544,63 @@ private enum TranscriptContent: Decodable {
             return []
         }
     }
+
+    var callsTool: Bool {
+        guard case let .items(items) = self else { return false }
+        return items.contains { $0.type == "tool_use" }
+    }
+
+    // What an AskUserQuestion call puts to the user, as readable text.
+    var questionText: String? {
+        guard case let .items(items) = self else { return nil }
+        let questions = items.compactMap(\.questionInput).flatMap(\.questions)
+        return questions
+            .map { question in
+                let options = (question.options ?? []).enumerated().map { index, option in
+                    let description = option.description?.trimmedNonEmpty.map { ": \($0)" } ?? ""
+                    return "\(index + 1). \(option.label)\(description)"
+                }
+                return ([question.question] + options).joined(separator: "\n")
+            }
+            .joined(separator: "\n\n")
+            .trimmedNonEmpty
+    }
 }
 
 private struct TranscriptContentItem: Decodable {
     let type: String?
     let text: String?
+    let questionInput: QuestionInput?
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case text
+        case name
+        case input
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decodeIfPresent(String.self, forKey: .type)
+        text = try container.decodeIfPresent(String.self, forKey: .text)
+        // Other tools' inputs have shapes of their own, and a malformed call
+        // must not take the rest of the message with it.
+        let isQuestion = type == "tool_use"
+            && (try? container.decode(String.self, forKey: .name)) == "AskUserQuestion"
+        questionInput = isQuestion ? try? container.decode(QuestionInput.self, forKey: .input) : nil
+    }
+
+    struct QuestionInput: Decodable {
+        let questions: [Question]
+    }
+
+    struct Question: Decodable {
+        let question: String
+        let options: [Option]?
+    }
+
+    struct Option: Decodable {
+        let label: String
+        let description: String?
+    }
 }

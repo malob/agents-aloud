@@ -579,17 +579,19 @@ actor ClaudeStorageService {
         var windowSize = Self.initialTailWindowBytes
         while true {
             let window = try TranscriptTailReader.readTrailingWindow(url: url, windowSize: windowSize)
-            if window.data.isEmpty {
-                if window.coversWholeFile { return (nothing, window.endOffset) }
+            let settled = ClaudeTranscriptParser.settledByteCount(of: window.data)
+            let endOffset = window.endOffset - (window.data.count - settled)
+            if settled == 0 {
+                if window.coversWholeFile { return (nothing, endOffset) }
                 // Single record longer than the window — widen.
                 windowSize = max(windowSize * 2, windowSize + Self.initialTailWindowBytes)
                 continue
             }
-            guard let raw = String(data: window.data, encoding: .utf8) else {
+            guard let raw = String(data: window.data.prefix(settled), encoding: .utf8) else {
                 // Should not happen given the line-boundary trim, but if
                 // the file contains invalid UTF-8 in the middle of the
                 // window, widen and retry.
-                if window.coversWholeFile { return (nothing, window.endOffset) }
+                if window.coversWholeFile { return (nothing, endOffset) }
                 windowSize *= 2
                 continue
             }
@@ -602,7 +604,7 @@ actor ClaudeStorageService {
                     messages: Array(filtered.suffix(targetCount)),
                     newestAssistantTimestamp: allMessages.newestAssistantTimestamp
                 )
-                return (loaded, window.endOffset)
+                return (loaded, endOffset)
             }
             windowSize *= 2
         }
@@ -635,7 +637,10 @@ actor ClaudeStorageService {
             // nothing; the next refresh resumes from the same offset.
             return ([], offset, false)
         }
-        guard let tail = String(data: Data(data[...lastNewline]), encoding: .utf8) else {
+        let complete = Data(data[...lastNewline])
+        let settled = ClaudeTranscriptParser.settledByteCount(of: complete)
+        guard settled > 0,
+              let tail = String(data: complete.prefix(settled), encoding: .utf8) else {
             return ([], offset, false)
         }
         // Escape-to-edit appends an interruption marker whose effect
@@ -646,7 +651,7 @@ actor ClaudeStorageService {
         // the marker from its output); a user literally typing the
         // marker text just costs one harmless full reload.
         let containsMarker = tail.contains(ClaudeTranscriptParser.interruptionMarkerPrefix)
-        return (ClaudeTranscriptParser.parseTranscript(tail), offset + lastNewline + 1, containsMarker)
+        return (ClaudeTranscriptParser.parseTranscript(tail), offset + settled, containsMarker)
     }
 
     // Fast path: if the tail's earliest message is at-or-after the cached
@@ -762,7 +767,7 @@ private struct CachedSessionSummary {
 
 private struct CachedTranscript {
     let modifiedAt: Date
-    // Absolute byte offset just past the last '\n' we parsed — NOT the
+    // Absolute byte offset just past the last line we parsed — NOT the
     // raw stat'd file size. Always newline-snapped so the incremental
     // path can resume mid-append without duplicating or dropping the
     // line in flight.
