@@ -82,7 +82,7 @@ enum SpeechRewriterInstructions {
     never raw markers such as "1.", "2.", or "3.".
 
     NEVER spell URLs or file paths out loud character by character \
-    (no "dot com slash benchmarks," no "slash Users slash malo slash …"). \
+    (no "dot com slash benchmarks," no "slash Users slash sam slash …"). \
     Replace a URL with a short natural phrase like "a link to the \
     benchmark methodology."
 

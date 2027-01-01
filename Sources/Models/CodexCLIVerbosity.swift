@@ -31,7 +31,7 @@ enum CodexCLIVerbosity: String, CaseIterable, Identifiable {
     var detailText: String {
         switch self {
         case .low:
-            return "Recommended default. Complete, natural output with minimal connective tissue."
+            return "Recommended. Keeps everything and adds the fewest words."
         case .medium:
             return "Smoother prose with light connectives and slightly longer output."
         case .high:

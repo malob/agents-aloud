@@ -36,7 +36,7 @@ enum ClaudeCLIModel: String, CaseIterable, Identifiable {
         case .haiku:
             return "Uses by far the least of your plan. Fastest for short messages, but slow and less careful with technical ones. Now and then it drops part of a message, which is then spoken as written."
         case .sonnet:
-            return "Recommended. The most faithful and natural of all the models we compared, and about twice as fast as the OpenAI ones."
+            return "Recommended. The most faithful and natural of all the models we compared, and faster than the OpenAI ones."
         case .opus:
             return "Slower than Sonnet and uses about twice as much of your plan, for no difference we could find."
         }

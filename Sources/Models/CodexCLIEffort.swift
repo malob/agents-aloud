@@ -27,7 +27,7 @@ enum CodexCLIEffort: String, CaseIterable, Identifiable {
     var detailText: String {
         switch self {
         case .low:
-            return "Recommended default. Luna passed every strict speech fixture at this setting."
+            return "Recommended, and the fastest."
         case .medium:
             return "More reasoning than the evaluated default, with additional latency."
         case .high:

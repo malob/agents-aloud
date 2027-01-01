@@ -290,8 +290,8 @@ private struct RewriterSettingsTab: View {
     private var tabHeight: CGFloat {
         switch model.speechTextOptimizationMode {
         case .off: return 240
-        case .claudeCLI: return 530
-        case .codexCLI: return 710
+        case .claudeCLI: return 490
+        case .codexCLI: return 640
         }
     }
 
