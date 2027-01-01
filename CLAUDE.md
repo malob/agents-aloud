@@ -116,10 +116,11 @@ Sources/
   (2026-06-19). Each move leaves the old file behind to go stale, so
   LOCATION is an unreliable signal. `CodexThreadDatabase.preferredDatabaseURL`
   therefore picks whichever candidate was **written most recently**
-  (max mtime of the `.sqlite` and its `-wal`), NOT a fixed preferred
-  path — an earlier "prefer the `sqlite/` subdir when present" heuristic
-  silently froze the sidebar on a 5-day-stale DB after the move-back,
-  since the stale subdir file still existed. If the Codex sidebar goes
+  (max mtime of the `.sqlite` and its `-wal`), on every load because a
+  move can happen while the app runs, NOT a fixed preferred path — an
+  earlier "prefer the `sqlite/` subdir when present" heuristic silently froze
+  the sidebar on a 5-day-stale DB after the move-back, since the stale
+  subdir file still existed. If the Codex sidebar goes
   stale again after a Codex update, first confirm
   `preferredDatabaseURL` is resolving to the freshest file (the DB may
   have moved to a brand-new third location not in the candidate list).

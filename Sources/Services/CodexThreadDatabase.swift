@@ -31,8 +31,8 @@ import SQLite3
 // short-lived connection — no shared SQLite handle to protect.
 //
 // Plain class (not actor) because there's no per-instance mutable
-// state worth serializing; the only stored property is the path,
-// which is `let`. Calling actors (CodexStorageService) provide all
+// state worth serializing; the only stored property is how to find the
+// database, which is `let`. Calling actors (CodexStorageService) provide all
 // the serialization the rest of the system needs.
 final class CodexThreadDatabase: Sendable {
     private static let logger = Logger(subsystem: "me.malob.agentsaloud", category: "CodexThreadDatabase")
@@ -69,10 +69,19 @@ final class CodexThreadDatabase: Sendable {
         }
     }
 
-    private let path: URL
+    private let locate: @Sendable () -> URL
 
-    init(path: URL = CodexThreadDatabase.defaultDatabaseURL) {
-        self.path = path
+    // Looked up again on every load: a Codex update can move the database while
+    // this app is running, and the file it leaves behind still reads fine.
+    init(
+        codexDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".codex", isDirectory: true)
+    ) {
+        locate = { Self.preferredDatabaseURL(codexDirectory: codexDirectory) }
+    }
+
+    init(path: URL) {
+        locate = { path }
     }
 
     // Codex has moved its state DB in BOTH directions across versions:
@@ -83,13 +92,6 @@ final class CodexThreadDatabase: Sendable {
     // the `sqlite/` subdir whenever it exists silently froze the sidebar on
     // a stale 5-day-old DB after the move back. Pick whichever candidate was
     // written most recently instead.
-    static var defaultDatabaseURL: URL {
-        preferredDatabaseURL(
-            codexDirectory: FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".codex", isDirectory: true)
-        )
-    }
-
     static func preferredDatabaseURL(codexDirectory: URL) -> URL {
         let relocated = codexDirectory
             .appendingPathComponent("sqlite", isDirectory: true)
@@ -122,6 +124,7 @@ final class CodexThreadDatabase: Sendable {
     // so the sidebar can pad from older sessions when recent ones are
     // sparse. 50 is comfortably more than any padding need.
     func loadThreads() throws -> [Row] {
+        let path = locate()
         guard FileManager.default.fileExists(atPath: path.path) else {
             throw DBError.databaseUnavailable(path)
         }
@@ -197,8 +200,9 @@ final class CodexThreadDatabase: Sendable {
         let openFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX
         let openResult = sqlite3_open_v2(snapshotDB.path, &db, openFlags, nil)
         guard openResult == SQLITE_OK, let db else {
+            let message = sqlite3StatusMessage(db: db)
             sqlite3_close_v2(db)
-            throw DBError.sqlError("sqlite3_open_v2 failed: \(openResult) (\(sqlite3StatusMessage(db: db)))")
+            throw DBError.sqlError("sqlite3_open_v2 failed: \(openResult) (\(message))")
         }
         defer { sqlite3_close_v2(db) }
 

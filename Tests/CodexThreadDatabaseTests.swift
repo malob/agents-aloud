@@ -185,6 +185,51 @@ struct CodexThreadDatabaseTests {
         #expect(CodexThreadDatabase.preferredDatabaseURL(codexDirectory: codexDir) == legacy)
     }
 
+    @Test
+    func aDatabaseThatCannotBeOpenedSaysWhy() throws {
+        // SQLite refuses to open a folder, unlike a file with junk in it,
+        // which only fails at the first query.
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-CodexUnopenable-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let error = #expect(throws: CodexThreadDatabase.DBError.self) {
+            try CodexThreadDatabase(path: folder).loadThreads()
+        }
+        #expect(error?.localizedDescription.contains("unable to open database file") == true)
+    }
+
+    // Codex can move its database while this app is running, and the old file
+    // stays behind, still readable, never changing again.
+    @Test
+    func loadThreadsFollowsADatabaseThatMoves() throws {
+        let fileManager = FileManager.default
+        let codexDirectory = fileManager.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-CodexMoveTests-\(UUID().uuidString)", isDirectory: true)
+        let subdirectory = codexDirectory.appendingPathComponent("sqlite", isDirectory: true)
+        try fileManager.createDirectory(at: subdirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: codexDirectory) }
+        let before = codexDirectory.appendingPathComponent("state_5.sqlite", isDirectory: false)
+        let after = subdirectory.appendingPathComponent("state_5.sqlite", isDirectory: false)
+        let database = CodexThreadDatabase(codexDirectory: codexDirectory)
+
+        try makeCodexStateDatabase(at: before)
+        #expect(try database.loadThreads().map(\.id) == ["normal"])
+
+        for suffix in ["", "-wal", "-shm"] where fileManager.fileExists(atPath: before.path + suffix) {
+            try fileManager.setAttributes(
+                [.modificationDate: Date().addingTimeInterval(-60)],
+                ofItemAtPath: before.path + suffix
+            )
+        }
+        let writer = try openCodexStateDatabase(at: after)
+        defer { sqlite3_close_v2(writer) }
+        try populateCodexStateDatabase(writer)
+        try exec("UPDATE threads SET id = 'after-the-move' WHERE id = 'normal';", db: writer)
+        #expect(try database.loadThreads().map(\.id) == ["after-the-move"])
+    }
+
     // Regression: Codex leaves the DB in WAL journal mode. When it
     // exits cleanly, SQLite checkpoints and DELETES the -wal/-shm
     // sidecars, leaving a bare main file whose header still says WAL.
