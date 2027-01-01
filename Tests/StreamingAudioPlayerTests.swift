@@ -106,6 +106,31 @@ struct StreamingAudioPlayerTests {
 
     @Test
     @MainActor
+    func lateAudioIsPlayedInFullInsteadOfClipped() async throws {
+        let player = StreamingAudioPlayer()
+        let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+        var finishedAt: ContinuousClock.Instant?
+        try player.play(
+            stream: stream,
+            sampleRate: 44_100,
+            onFinish: { finishedAt = .now },
+            onError: { Issue.record($0) }
+        )
+
+        // The second chunk arrives long after the clock has passed its start
+        // and its end. Left there, it would count as already played.
+        continuation.yield(silencePCM(milliseconds: 100))
+        try await Task.sleep(for: .milliseconds(1_200))
+        let resumed = ContinuousClock.now
+        continuation.yield(silencePCM(milliseconds: 500))
+        continuation.finish()
+
+        try await waitUntil(timeout: .seconds(5)) { finishedAt != nil }
+        #expect(try #require(finishedAt) - resumed > .milliseconds(450))
+    }
+
+    @Test
+    @MainActor
     func stopBeforeFinishSuppressesCallbacks() async throws {
         let player = StreamingAudioPlayer()
         let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()

@@ -6,8 +6,8 @@ import OSLog
 
 // Streaming PCM audio player built on AVSampleBufferAudioRenderer +
 // AVSampleBufferRenderSynchronizer. Consumes chunks of 16-bit
-// little-endian PCM from an AsyncThrowingStream (as delivered by
-// ElevenLabsClient.streamSynthesize), wraps each chunk in a
+// little-endian PCM from an AsyncThrowingStream (ElevenLabs' response, or
+// the system voice as `say` renders it), wraps each chunk in a
 // CMSampleBuffer stamped with a running sample-count timestamp, and
 // lets the renderer play them at the synchronizer's rate.
 //
@@ -31,12 +31,11 @@ import OSLog
 // Starting it inside play() would let the network's time-to-first-
 // byte (~300-500ms) advance the clock past the first buffers'
 // timestamps and clip the start of every utterance. The timebase
-// therefore starts only when the FIRST chunk is enqueued. Mid-stream
-// underruns (delivery slower than consumption) would similarly drop
-// late audio; TTS generation outpaces even 2-3x playback in practice,
-// so late buffers are logged rather than buffered. If that warning
-// ever shows up in Console, the fix is a jitter buffer: pause the
-// timebase until the queue catches up.
+// therefore starts only when the FIRST chunk is enqueued. Audio that
+// arrives after the clock has passed it would be clipped the same way, so
+// the clock goes back to wait for it: a late chunk costs a pause, never
+// words. TTS generation outpaces playback, so that takes a stalled
+// connection or a very busy machine.
 //
 // Callbacks are invoked on the main actor. After onFinish or onError
 // fires the player returns to idle; you can call play() again.
@@ -326,10 +325,9 @@ final class StreamingAudioPlayer {
         if session.clockStarted {
             let pts = CMTime(value: session.enqueuedSamples, timescale: CMTimeScale(session.sampleRate))
             if synchronizer.currentTime() > pts {
-                // See the underrun note in the header — late audio is
-                // clipped by the running clock. Loud so a real-world
-                // occurrence prompts the jitter-buffer fix.
-                logger.warning("Audio chunk arrived behind the playback clock; start of chunk may be clipped")
+                logger.warning("Audio ran dry; resuming from where it stopped")
+                renderer.flush()
+                synchronizer.setRate(isPlaying ? Float(session.playbackRate) : 0, time: pts)
             }
         }
 
