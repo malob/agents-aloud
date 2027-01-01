@@ -41,8 +41,6 @@ Sources/
 │   ├── CommandSearchPath         finds claude / codex, and their PATH, when opened from Finder
 │   ├── RewriterCLI               what both rewriters share, such as the time limit
 │   ├── CodexExecJSONStream       incremental JSONL parser; completed turn before process exit
-│   ├── CodexAppServerSpeechProcessor parked persistent-process prototype; not wired into AppModel
-│   ├── CodexLeanModelCatalog     prototype-only tool metadata isolation
 │   ├── ChildProcessSupport       shared SIGPIPE / kill / pipe-draining rules for say, claude, codex; OrphanGuard
 │   └── NowPlayingCoordinator     MPNowPlayingInfoCenter + media-key bridge
 ├── Stores/
@@ -75,9 +73,10 @@ Sources/
   tail. Replacement instructions and the persistent App Server prototype remain
   eval-only choices: much smaller input, but no demonstrated completion-latency
   win and a serious build-to-regenerate command mutation in the replacement
-  variants. TTS still waits for the whole rewrite. Do not wire App Server into
-  the app merely because its code is present. Decisions, failure-path caveats,
-  tracked evidence, and exact restart commands:
+  variants. TTS still waits for the whole rewrite. The App Server prototype
+  lives in `Tests/AppServerExperiment`, so it can be measured again but doesn't
+  ship. Don't move it back without a win to show for it. Decisions,
+  failure-path caveats, tracked evidence, and exact restart commands:
   [docs/rewriter-optimization.md](docs/rewriter-optimization.md).
 
 - **`swift build`-based adhoc signing prompts the Keychain on every

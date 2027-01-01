@@ -79,8 +79,9 @@ limitation below.
 
 ## What is experimental
 
-`CodexAppServerSpeechProcessor` is compiled and tested but is never constructed
-by `AppModel` and is not exposed in Settings. Its lifecycle is:
+`CodexAppServerSpeechProcessor` lives in the test target, in
+`Tests/AppServerExperiment`: it is compiled, tested and available to the evals,
+and no part of it ships in the app. Its lifecycle is:
 
 1. Launch a private stdio App Server and initialize it once.
 2. Create a fresh ephemeral root thread for each rewrite, with the speech
@@ -236,7 +237,8 @@ Nothing below is required to keep using the current optimization:
    schema (`codex app-server generate-json-schema --help`) and model catalog,
    then rerun the local lifecycle/isolation tests before hosted smoke tests.
    Preserve no-tool execution and subscription auth. Qualify refresh, exit,
-   reconnection, and version mismatch behavior before wiring Settings/AppModel.
+   reconnection, and version mismatch behavior before moving it into `Sources`
+   and wiring Settings/AppModel.
 2. **If revisiting replacement instructions:** preserve exact action verbs,
    command basenames, and meaningful URL identifiers, then repeat each fixture
    at least three times with counterbalanced order. Keep the exec-JSON prompt
@@ -253,8 +255,8 @@ Nothing below is required to keep using the current optimization:
 - [Time limit, failures and logging, shared with Claude](../Sources/Services/RewriterCLI.swift)
 - [Finding the CLIs](../Sources/Services/CommandSearchPath.swift)
 - [JSONL parser](../Sources/Services/CodexExecJSONStream.swift)
-- [Parked App Server prototype](../Sources/Services/CodexAppServerSpeechProcessor.swift)
-- [Lean model catalog](../Sources/Services/CodexLeanModelCatalog.swift)
+- [Parked App Server prototype](../Tests/AppServerExperiment/CodexAppServerSpeechProcessor.swift)
+- [Lean model catalog](../Tests/AppServerExperiment/CodexLeanModelCatalog.swift)
 - [Shared rubric](../Sources/Models/SpeechRewriterInstructions.swift)
 - [Settings persistence and processor selection](../Sources/Stores/AppModel.swift)
 - [Rewriter settings UI](../Sources/Views/SettingsView.swift)
