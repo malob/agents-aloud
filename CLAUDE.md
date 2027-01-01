@@ -569,7 +569,9 @@ Sources/
   rollouts reach 11 GB, with the last 50 messages spread over 1.7 GB, and
   widening took 47 s and 17 GB of RAM. It walks lines backward with bounded
   memory, skips decoding lines that can't be messages, and settles for fewer
-  messages after 256 MB. The filter is
+  messages after 256 MB. Catching up is the same walk, stopped where the last
+  load ended: parsing everything appended cost 2.2 s and 840 MB of memory for
+  200 MB. The filter is
   controlled by `AppModel.showOnlyFinalAssistantMessages` (default
   FALSE — the full stream is the first-run experience; the filter is
   opt-in): when on, messages marked `isIntermediate` are dropped (previous

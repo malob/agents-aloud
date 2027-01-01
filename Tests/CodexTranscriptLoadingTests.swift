@@ -23,6 +23,29 @@ struct BackwardLineReaderTests {
         #expect(endOffset == complete.utf8.count)
     }
 
+    @Test(arguments: [1, 2, 7, 4096])
+    func stopsAtTheGivenOffset(chunkSize: Int) throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-BackwardLines-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let read = "already\nread\n", new = "one\n\ntwo\n"
+
+        for (contents, expected) in [(read + new, ["two", "one"]), (read, []), (read + "unfinished", [])] {
+            try contents.write(to: url, atomically: true, encoding: .utf8)
+            var visited: [String] = []
+            let endOffset = try BackwardLineReader.forEachLine(
+                of: url,
+                downTo: read.utf8.count,
+                chunkSize: chunkSize
+            ) { line, _ in
+                visited.append(String(decoding: line, as: UTF8.self))
+                return true
+            }
+            #expect(visited == expected)
+            #expect(endOffset == (expected.isEmpty ? read : contents).utf8.count)
+        }
+    }
+
     @Test
     func handlesFilesWithoutACompleteLine() throws {
         for contents in ["", "partial"] {
@@ -138,6 +161,38 @@ struct CodexTranscriptLoadingTests {
             try append(toolOutput(bytes: 100) + message("aside", phase: "commentary", second: 3), to: url)
             try await expectTexts(load, finalOnly: false, ["one", "two", "aside"])
             try await expectTexts(load, finalOnly: true, ["one", "two"])
+        }
+    }
+
+    // A thread left alone for an hour can have grown by hundreds of megabytes.
+    // Coming back to it must be as selective as opening it: same messages, and
+    // the same large records skipped unread.
+    @Test
+    func catchingUpMatchesAFreshLoad() async throws {
+        let compaction = "{\"timestamp\":\"2026-12-31T20:00:02.000Z\",\"type\":\"compacted\",\"payload\":{\"message\":\"summary\",\"replacement_history\":\"\(String(repeating: "x", count: 70_000))\"}}\n"
+        let first = message("one", second: 1)
+        let gap = toolOutput(bytes: 200_000) + compaction
+            + message("two", phase: "commentary", second: 3) + toolOutput(bytes: 200_000) + message("three", second: 4)
+
+        for limit in [256 * 1024 * 1024, 100_000] {
+            var fresh: [[String]] = []
+            try await withRollout(first + gap, maximumScanBytes: limit) { _, load in
+                fresh = [try await load(false), try await load(true)]
+            }
+            for finalOnly in [false, true] {
+                try await withRollout(first, maximumScanBytes: limit) { url, load in
+                    _ = try await load(finalOnly)
+                    try append(gap, to: url)
+                    #expect(try await load(finalOnly) == fresh[finalOnly ? 1 : 0])
+                }
+            }
+        }
+        // More new messages than the window holds.
+        let many = (0..<60).map { message("m\($0)", second: $0) }.joined()
+        try await withRollout(first) { url, load in
+            _ = try await load(false)
+            try append(many, to: url)
+            #expect(try await load(false) == (10..<60).map { "m\($0)" })
         }
     }
 

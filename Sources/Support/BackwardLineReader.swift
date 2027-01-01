@@ -12,11 +12,14 @@ enum BackwardLineReader {
     // the end of the file its start lies; return false to stop. Bytes after the
     // last newline are a record still being written and are skipped.
     //
+    // `floor` must be the start of a line; nothing before it is read.
+    //
     // Returns the offset just past the last complete line, the point an
     // incremental read can resume from.
     @discardableResult
     static func forEachLine(
         of url: URL,
+        downTo floor: Int = 0,
         chunkSize: Int = defaultChunkSize,
         _ body: (_ line: Data, _ distanceFromEnd: Int) throws -> Bool
     ) throws -> Int {
@@ -29,8 +32,8 @@ enum BackwardLineReader {
         var pending: [Data] = []
         var position = fileSize
 
-        while position > 0 {
-            let start = max(0, position - chunkSize)
+        while position > floor {
+            let start = max(floor, position - chunkSize)
             let wantsMore = try autoreleasepool { () -> Bool in
                 try handle.seek(toOffset: UInt64(start))
                 guard let chunk = try handle.read(upToCount: position - start),
@@ -56,16 +59,16 @@ enum BackwardLineReader {
                 }
                 return true
             }
-            guard wantsMore else { return endOffset ?? 0 }
+            guard wantsMore else { return endOffset ?? floor }
             position = start
         }
 
         if !pending.isEmpty {
             var line = Data()
             for piece in pending.reversed() { line.append(piece) }
-            _ = try body(line, fileSize)
+            _ = try body(line, fileSize - floor)
         }
-        return endOffset ?? 0
+        return endOffset ?? floor
     }
 
     // memchr rather than a Swift loop: this crosses hundreds of megabytes, and

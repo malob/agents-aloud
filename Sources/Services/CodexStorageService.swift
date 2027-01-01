@@ -11,8 +11,8 @@ import OSLog
 //   nearly all of it tool output and compaction records, so the last few
 //   messages can sit more than a gigabyte from the end. Loads walk
 //   backward line by line with bounded memory and give up on filling the
-//   message cap after `maximumScanBytes`; after that only appended bytes
-//   are parsed.
+//   message cap after `maximumScanBytes`. Later loads walk back the same way,
+//   only as far as the last one got.
 actor CodexStorageService {
     private let logger = Logger(subsystem: "me.malob.agentsaloud", category: "CodexStorage")
     private let threadDatabase: CodexThreadDatabase
@@ -142,95 +142,67 @@ actor CodexStorageService {
                 return cached.loaded
             }
 
-            let result: (loaded: LoadedTranscript, endOffset: Int)
-            if let cached = transcriptCache[cacheKey],
-               cached.filterToFinalOnly == filterToFinalOnly,
-               let appended = appendedMessages(
-                   to: cached,
-                   url: transcriptURL,
-                   filterToFinalOnly: filterToFinalOnly
-               ) {
-                PerfLog.mark("CodexStorage.loadTranscript incremental appended=\(appended.loaded.messages.count)")
-                result = (
-                    LoadedTranscript(
-                        messages: Array((cached.loaded.messages + appended.loaded.messages).suffix(messageCap)),
-                        newestAssistantTimestamp: [
-                            cached.loaded.newestAssistantTimestamp,
-                            appended.loaded.newestAssistantTimestamp,
-                        ].compactMap(\.self).max()
+            // Messages already read are kept if the file was only appended to
+            // since, and the new part was short enough to read all of it.
+            let previous = transcriptCache[cacheKey].flatMap {
+                $0.filterToFinalOnly == filterToFinalOnly && isUnchanged($0, at: transcriptURL) ? $0 : nil
+            }
+            let newest = try loadNewestMessages(
+                url: transcriptURL,
+                after: previous?.parsedEndOffset ?? 0,
+                targetCount: messageCap,
+                filterToFinalOnly: filterToFinalOnly
+            )
+            var loaded = newest.loaded
+            if let previous, newest.isComplete {
+                PerfLog.mark("CodexStorage.loadTranscript incremental appended=\(loaded.messages.count)")
+                let known = Set(previous.loaded.messages.map(\.id))
+                loaded = LoadedTranscript(
+                    messages: Array(
+                        (previous.loaded.messages + loaded.messages.filter { !known.contains($0.id) })
+                            .suffix(messageCap)
                     ),
-                    appended.endOffset
-                )
-            } else {
-                result = try loadTranscriptTail(
-                    url: transcriptURL,
-                    targetCount: messageCap,
-                    filterToFinalOnly: filterToFinalOnly
+                    newestAssistantTimestamp: [
+                        previous.loaded.newestAssistantTimestamp,
+                        loaded.newestAssistantTimestamp,
+                    ].compactMap(\.self).max()
                 )
             }
 
             transcriptCache[cacheKey] = CachedTranscript(
                 modifiedAt: modifiedAt,
-                parsedEndOffset: result.endOffset,
-                tailSignature: (try? TranscriptTailReader.signature(of: transcriptURL, upTo: result.endOffset)) ?? Data(),
-                loaded: result.loaded,
+                parsedEndOffset: newest.endOffset,
+                tailSignature: (try? TranscriptTailReader.signature(of: transcriptURL, upTo: newest.endOffset)) ?? Data(),
+                loaded: loaded,
                 filterToFinalOnly: filterToFinalOnly
             )
-            return result.loaded
+            return loaded
         }
     }
 
-    // Messages in the complete lines written since `cached`, or nil when the
-    // file wasn't simply appended to and has to be loaded afresh.
-    private func appendedMessages(
-        to cached: CachedTranscript,
-        url: URL,
-        filterToFinalOnly: Bool
-    ) -> (loaded: LoadedTranscript, endOffset: Int)? {
-        guard cached.parsedEndOffset > 0,
-              !cached.tailSignature.isEmpty,
-              let signature = try? TranscriptTailReader.signature(of: url, upTo: cached.parsedEndOffset),
-              signature == cached.tailSignature,
-              let handle = try? FileHandle(forReadingFrom: url) else {
-            return nil
-        }
-        defer { try? handle.close() }
-        guard let fileSize = try? Int(handle.seekToEnd()),
-              fileSize >= cached.parsedEndOffset,
-              fileSize - cached.parsedEndOffset <= maximumScanBytes,
-              (try? handle.seek(toOffset: UInt64(cached.parsedEndOffset))) != nil else {
-            return nil
-        }
-
-        let data = (try? handle.read(upToCount: fileSize - cached.parsedEndOffset)) ?? Data()
-        guard let lastNewline = data.lastIndex(of: 0x0A) else {
-            return (LoadedTranscript(messages: [], newestAssistantTimestamp: nil), cached.parsedEndOffset)
-        }
-        let known = Set(cached.loaded.messages.map(\.id))
-        let parsed = CodexTranscriptParser.parseTranscript(
-            data: Data(data[...lastNewline]),
-            sessionID: CodexTranscriptParser.sessionID(from: url)
-        )
-        let loaded = LoadedTranscript(
-            messages: parsed.filter { !known.contains($0.id) && !(filterToFinalOnly && $0.isIntermediate) },
-            newestAssistantTimestamp: parsed.newestAssistantTimestamp
-        )
-        return (loaded, cached.parsedEndOffset + lastNewline + 1)
+    // Whether everything read so far is still in the file as it was, rather
+    // than rewritten or cut short.
+    private func isUnchanged(_ cached: CachedTranscript, at url: URL) -> Bool {
+        guard cached.parsedEndOffset > 0, !cached.tailSignature.isEmpty else { return false }
+        return (try? TranscriptTailReader.signature(of: url, upTo: cached.parsedEndOffset)) == cached.tailSignature
     }
 
     // Collect the newest `targetCount` messages (after the optional
-    // intermediate filter) by walking back from the end. A thread whose
-    // messages are buried under gigabytes of tool output returns fewer
-    // instead of reading on indefinitely, but never nothing.
-    private func loadTranscriptTail(
+    // intermediate filter) by walking back from the end to `floor`. A thread
+    // whose messages are buried under gigabytes of tool output returns fewer
+    // instead of reading on indefinitely, but never nothing. `isComplete`
+    // means the walk got all the way to `floor`.
+    private func loadNewestMessages(
         url: URL,
+        after floor: Int,
         targetCount: Int,
         filterToFinalOnly: Bool
-    ) throws -> (loaded: LoadedTranscript, endOffset: Int) {
+    ) throws -> (loaded: LoadedTranscript, endOffset: Int, isComplete: Bool) {
         let sessionID = CodexTranscriptParser.sessionID(from: url)
         var messageLines: [Data] = []
         var newestAssistantTimestamp: Date?
-        let endOffset = try BackwardLineReader.forEachLine(of: url) { line, distanceFromEnd in
+        var isComplete = true
+        let endOffset = try BackwardLineReader.forEachLine(of: url, downTo: floor) { line, distanceFromEnd in
             if Self.mayHoldMessage(line) {
                 let messages = CodexTranscriptParser.parseTranscript(data: line, sessionID: sessionID)
                 // Newest first, so the first one found is the newest.
@@ -239,8 +211,9 @@ actor CodexStorageService {
                     messageLines.append(Data(line))
                 }
             }
-            if messageLines.count >= targetCount { return false }
-            return messageLines.isEmpty || distanceFromEnd < maximumScanBytes
+            isComplete = messageLines.count < targetCount
+                && (messageLines.isEmpty || distanceFromEnd < maximumScanBytes)
+            return isComplete
         }
 
         // Parsed again as one block, in file order: exact duplicates are told
@@ -250,7 +223,7 @@ actor CodexStorageService {
             messages: CodexTranscriptParser.parseTranscript(data: block, sessionID: sessionID),
             newestAssistantTimestamp: newestAssistantTimestamp
         )
-        return (loaded, endOffset)
+        return (loaded, endOffset, isComplete)
     }
 
     // Skips decoding the multi-megabyte tool outputs and compaction records
