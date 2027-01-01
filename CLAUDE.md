@@ -36,6 +36,8 @@ Sources/
 │   ├── StreamedSpeechPlayback    PCM stream → playback events; shared by both backends
 │   ├── StreamingAudioPlayer      plays PCM streams (AVSampleBufferAudioRenderer)
 │   ├── ElevenLabsClient          URLSession TTS client
+│   ├── MessageRewriter           splits long messages, checks each rewritten part, falls back to SpokenText
+│   ├── SpokenText                drops symbols, addresses and code names without a model
 │   ├── ClaudeCLISpeechProcessor  optional rewriter via `claude --print`
 │   ├── CodexCLISpeechProcessor   active Codex rewriter via per-message `codex exec --json`
 │   ├── CommandSearchPath         finds claude / codex, and their PATH, when opened from Finder
@@ -60,7 +62,8 @@ Sources/
 
 - **Codex speech rewriting uses per-message `exec --json`, not App Server.**
   New preferences default to GPT-6 Luna / low reasoning / low verbosity /
-  Standard; Fast is an explicit Settings opt-in. Models Codex stops serving
+  Standard; Fast is an explicit Settings opt-in. (For Claude: Sonnet / low.
+  The comparison is in the same document.) Models Codex stops serving
   leave the picker and saved preferences for them migrate to the default, since
   an unservable model fails every rewrite. A failed rewrite speaks the source
   text and shows one notice per run of failures, so rewrites fail early: see
@@ -154,6 +157,18 @@ Sources/
   own) and headless `claude -p` runs stay out of the sidebar, because auto
   Live Speak would read them aloud. For Claude, `entrypoint` alone
   isn't enough: see the registry facts below.
+
+- **No message is too long to rewrite.** There was an 8,000-character limit, and
+  longer messages were read out Markdown and all. `MessageRewriter` splits them
+  and runs the parts side by side, which is also 2-3x faster. A model can drop a
+  part without a sign of it, so each one's length is checked against its source.
+
+- **The rewriter's instructions are tested as a whole.** Moving one sentence
+  made Haiku return nothing for a quarter of longer messages. The sentences about
+  the `<reply>` tags keep details that Claude Code adds to every message, the
+  user's email address among them, from being read aloud; they're added around
+  whatever the user writes in Settings.
+  See: [docs/rewriter-optimization.md](docs/rewriter-optimization.md)
 
 - **Rewriters get no tools.** The text they rewrite can quote a web page or an
   issue, so an instruction hidden there must have nothing to act with. Claude

@@ -1,8 +1,61 @@
 # Speech rewriter optimization checkpoint
 
-Paused by product decision on 2026-08-30. Keep the completed exec-JSON
-optimization and move on; App Server is a retained experiment, not pending
-production wiring. This document is the starting point if the work resumes.
+The App Server work is paused by product decision (2026-08-30). Keep the
+completed exec-JSON optimization; App Server is a retained experiment, not
+pending production wiring. Models, instructions and long messages were revisited
+on 2027-01-01.
+
+## Which model (2027-01-01)
+
+Fifteen made-up messages with the instructions below. Two models that didn't
+know who wrote what scored each rewrite for keeping every fact and for how it
+would sound. Times are medians in seconds for short, medium (300 to 900
+characters) and long (up to 2,000) messages. Costs are per 100 messages at API
+prices; with a subscription they show how fast each one uses up the plan.
+
+| Model | Short | Medium | Long | Cost | Faithful | Listening |
+|---|---|---|---|---|---|---|
+| Claude Sonnet 5.6 | 1.1 | 1.9 | 4.1 | $0.44 | 9.6 | 8.7 |
+| Claude Haiku 5.5 | 0.9 | 1.5 | 2 to 10 | $0.03 | 9.3 | 8.1 |
+| GPT-6.1 Terra, Fast | 2.4 | 3.0 | 4.1 | $0.41 | 9.3 | 8.2 |
+| GPT-6.2 Sol, Fast | 2.7 | 4.5 | 6.9 | $0.46 | 9.4 | 8.7 |
+| GPT-6 Luna, Fast | 2.6 | 3.8 | 6.1 | $0.05 | 9.0 | 8.0 |
+
+- **Effort:** low. Medium was no better for any of them and slower for some.
+- **Haiku** thinks for about five seconds before rewriting a technical message,
+  at low and medium effort and with `CLAUDE_CODE_DISABLE_THINKING=1`. Sonnet and
+  Opus don't.
+- **Sol** isn't offered: slower than Terra for about the same result.
+
+## The instructions
+
+- Examples of code names, paths and links at the end of the instructions. They
+  helped every model. Without them Luna scored 8.8 and 7.4.
+- The message goes between `<reply>` tags. Claude Code adds the user's email
+  address and details of the computer to every message, and without tags Haiku
+  read those out in 7 of 40 long rewrites. With them, 0 of 70.
+- People can replace the instructions in Settings. The sentences about the tags
+  are added around whatever they write.
+- The order matters more than it looks. Moving the first mention of the tags to
+  the end made Haiku return nothing for a quarter of the longer messages. Rerun
+  the comparison after any change, however small.
+
+## Long messages
+
+`MessageRewriter` splits anything over 2,500 characters between paragraphs and
+rewrites up to four parts at once. In seconds:
+
+| Message | Sonnet, whole | In parts | Luna, whole | In parts |
+|---|---|---|---|---|
+| 8,100 characters | 14.8 | 5.1 | 25 | 8.9 |
+| 13,800 characters | 27.9 | 11.0 | not run | 18.5 |
+
+A model can drop a whole part without a sign of it (Haiku did, once). Over 791
+good rewrites the length stayed between 0.64 and 1.67 times the original, and
+that one came to 0.27, so a part that ends up outside roughly half to twice its
+length isn't used. Whatever isn't rewritten goes through `SpokenText`, which
+drops symbols and addresses without a model. So does everything when the
+rewriter is off.
 
 ## What is active
 
@@ -10,9 +63,8 @@ production wiring. This document is the starting point if the work resumes.
   `codex exec --json` process for each eligible message; there is no persistent
   Codex process in the shipping path.
 - New preferences default to GPT-6 Luna, low reasoning, low verbosity, and
-  Standard service tier. GPT-5.6 Luna stays selectable. Preferences for models
-  Codex no longer serves (Spark, GPT-5.5, GPT-5.6 Terra) migrate to the default
-  and the migration is persisted.
+  Standard service tier. Preferences for models that are gone (Spark, GPT-5.5,
+  GPT-5.6 Luna and Terra) migrate to the default and the migration is persisted.
 - The 2026-12-31 comparison behind that default ran both models over the eight
   fixtures twice at the shipping settings. GPT-6 Luna completed 16 of 16 at a
   4.5 s median. GPT-5.6 Luna completed 13; three calls hit the 60 s timeout and
@@ -20,9 +72,9 @@ production wiring. This document is the starting point if the work resumes.
   Fast mode. The lexical checks flagged GPT-6 Luna slightly more often, but on
   reading, the flagged passages kept their facts and differed in phrasing.
   Rerun it with `CodexCLISpeechEvalTests/emitModelComparison`.
-- A failed rewrite is reported: the source text is spoken and a floating notice
-  gives the reason, once per run of failures. Empty and over-length input is
-  passed through on purpose and isn't reported.
+- A failed rewrite is reported: the source text is spoken, tidied, and a
+  floating notice gives the reason, once per run of failures. A part that isn't
+  used because of its length is only logged.
 - Fast mode is a persisted, explicit opt-in in Settings > Rewriter. It sends
   `--service-tier fast`; Standard omits it. Recheck the current
   provider's availability and credit rate before changing the UI's cost copy.
@@ -245,13 +297,14 @@ Nothing below is required to keep using the current optimization:
    backend as a control. Record call-to-turn-start overhead explicitly and
    compare cold/warm runs of the same inputs before claiming a persistence win.
 3. **Deferred by choice:** progressive TTS, raw Responses API/API-key support,
-   and conservative local bypass/Markdown cleanup. No need to re-open these
-   merely to finish the App Server experiment. The local bypass idea is also
-   recorded in [TODO.md](../TODO.md).
+   and skipping the rewrite for plain messages (see [TODO.md](../TODO.md)). No
+   need to re-open these merely to finish the App Server experiment.
 
 ## Code map
 
 - [Production processor and execution modes](../Sources/Services/CodexCLISpeechProcessor.swift)
+- [Long messages, and checking each rewrite](../Sources/Services/MessageRewriter.swift)
+- [Tidying without a model](../Sources/Services/SpokenText.swift)
 - [Time limit, failures and logging, shared with Claude](../Sources/Services/RewriterCLI.swift)
 - [Finding the CLIs](../Sources/Services/CommandSearchPath.swift)
 - [JSONL parser](../Sources/Services/CodexExecJSONStream.swift)

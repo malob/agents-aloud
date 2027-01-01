@@ -50,7 +50,8 @@ every message off the screen.
 - **Optional spoken rewriter.** Run each message through the Claude or Codex
   CLI before it's spoken, so identifiers, URLs, markup, and code are phrased to
   sound natural aloud instead of being read out character by character. Off by
-  default.
+  default; without it, symbols and web addresses are simply left out. You can
+  choose the model and change its instructions.
 
 - **Chat-style transcript.** The selected session renders as a readable
   conversation with markdown, a marker for where you left off, and a toggle
