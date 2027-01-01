@@ -57,11 +57,27 @@ struct ClaudeSessionRegistryTests {
     }
 
     @Test
-    func missingDirectoryReturnsNilToSignalFallback() {
+    func missingDirectoryMeansNothingRunningButAnUnreadableOneThrows() throws {
         let registry = ClaudeSessionRegistry(
             directory: URL(fileURLWithPath: "/var/empty/no-such-registry-\(UUID().uuidString)", isDirectory: true)
         )
-        #expect(registry.loadLiveSessions() == nil)
+        #expect(try registry.loadLiveSessions() == [])
+
+        let directory = try makeRegistryDirectory()
+        func setReadable(_ readable: Bool) throws {
+            try FileManager.default.setAttributes(
+                [.posixPermissions: readable ? 0o755 : 0],
+                ofItemAtPath: directory.path
+            )
+        }
+        defer {
+            try? setReadable(true)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try setReadable(false)
+        #expect(throws: (any Error).self) {
+            try ClaudeSessionRegistry(directory: directory).loadLiveSessions()
+        }
     }
 
     @Test
@@ -69,7 +85,7 @@ struct ClaudeSessionRegistryTests {
         let directory = try makeRegistryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        #expect(ClaudeSessionRegistry(directory: directory).loadLiveSessions() == [])
+        #expect(try ClaudeSessionRegistry(directory: directory).loadLiveSessions() == [])
     }
 
     @Test
@@ -91,7 +107,7 @@ struct ClaudeSessionRegistryTests {
         try writeEntry(in: directory, pid: alivePID, sessionID: "rewriter", entrypoint: "sdk-cli")
         try writeEntry(in: directory, pid: try deadPID(), sessionID: "crashed", entrypoint: "cli")
 
-        let sessions = try #require(ClaudeSessionRegistry(directory: directory).loadLiveSessions())
+        let sessions = try ClaudeSessionRegistry(directory: directory).loadLiveSessions()
         let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.sessionID, $0) })
 
         #expect(Set(byID.keys) == ["terminal", "desktop"])
@@ -119,7 +135,7 @@ struct ClaudeSessionRegistryTests {
         try Data().write(to: file)
 
         let registry = ClaudeSessionRegistry(directory: directory, waitBeforeRereading: { try? contents.write(to: file) })
-        #expect(registry.loadLiveSessions()?.map(\.sessionID) == ["one"])
+        #expect(try registry.loadLiveSessions().map(\.sessionID) == ["one"])
     }
 
     @Test
@@ -129,27 +145,27 @@ struct ClaudeSessionRegistryTests {
         let pid = ProcessInfo.processInfo.processIdentifier
         let registry = ClaudeSessionRegistry(directory: directory, waitBeforeRereading: {})
         func file(_ name: String) -> URL { directory.appendingPathComponent("\(name).json", isDirectory: false) }
-        func listed() -> [String: LiveClaudeSession.Activity?] {
-            Dictionary(uniqueKeysWithValues: (registry.loadLiveSessions() ?? []).map { ($0.sessionID, $0.activity) })
+        func listed() throws -> [String: LiveClaudeSession.Activity?] {
+            Dictionary(uniqueKeysWithValues: try registry.loadLiveSessions().map { ($0.sessionID, $0.activity) })
         }
 
         try Data("{".utf8).write(to: file("never-readable"))
         try writeEntry(in: directory, pid: pid, sessionID: "breaks", entrypoint: "cli", status: "busy")
         try writeEntry(in: directory, pid: pid, sessionID: "fine", entrypoint: "cli", status: "busy")
-        #expect(listed() == ["breaks": .busy, "fine": .busy])
+        #expect(try listed() == ["breaks": .busy, "fine": .busy])
 
         // The rest of the list keeps moving while one file is stuck.
         try Data("{".utf8).write(to: file("breaks"))
         try writeEntry(in: directory, pid: pid, sessionID: "fine", entrypoint: "cli", status: "idle")
         try writeEntry(in: directory, pid: pid, sessionID: "new", entrypoint: "cli")
         for _ in 0..<2 {
-            #expect(listed() == ["breaks": .busy, "fine": .idle, "new": nil])
+            #expect(try listed() == ["breaks": .busy, "fine": .idle, "new": nil])
         }
 
         try FileManager.default.removeItem(at: file("breaks"))
-        #expect(listed() == ["fine": .idle, "new": nil])
+        #expect(try listed() == ["fine": .idle, "new": nil])
         try Data("{".utf8).write(to: file("breaks"))
-        #expect(listed() == ["fine": .idle, "new": nil])
+        #expect(try listed() == ["fine": .idle, "new": nil])
     }
 
     @Test
@@ -163,12 +179,12 @@ struct ClaudeSessionRegistryTests {
         try process.run()
 
         try writeEntry(in: directory, pid: process.processIdentifier, sessionID: "one", entrypoint: "cli")
-        #expect(registry.loadLiveSessions()?.count == 1)
+        #expect(try registry.loadLiveSessions().count == 1)
         try Data().write(to: directory.appendingPathComponent("one.json", isDirectory: false))
-        #expect(registry.loadLiveSessions()?.count == 1)
+        #expect(try registry.loadLiveSessions().count == 1)
         process.terminate()
         process.waitUntilExit()
-        #expect(registry.loadLiveSessions() == [])
+        #expect(try registry.loadLiveSessions() == [])
     }
 
     @Test
@@ -187,7 +203,7 @@ struct ClaudeSessionRegistryTests {
         try writeEntry(in: directory, pid: alivePID, sessionID: "explicit", entrypoint: "cli", name: "AI Summit co-sponsors")
         try writeEntry(in: directory, pid: alivePID, sessionID: "future-source", entrypoint: "cli", name: "Renamed", nameSource: "user")
 
-        let sessions = try #require(ClaudeSessionRegistry(directory: directory).loadLiveSessions())
+        let sessions = try ClaudeSessionRegistry(directory: directory).loadLiveSessions()
         let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.sessionID, $0) })
 
         #expect(byID["derived"]?.name == nil)
@@ -207,7 +223,7 @@ struct ClaudeSessionRegistryTests {
         try writeEntry(in: directory, pid: pid, sessionID: "both-idle", entrypoint: "cli", status: "idle", startedAt: earlier, fileName: "3")
         try writeEntry(in: directory, pid: pid, sessionID: "both-idle", entrypoint: "cli", status: "idle", startedAt: later, fileName: "4")
 
-        let sessions = try #require(ClaudeSessionRegistry(directory: directory).loadLiveSessions())
+        let sessions = try ClaudeSessionRegistry(directory: directory).loadLiveSessions()
         #expect(sessions.map(\.sessionID).sorted() == ["both-idle", "one-busy"])
         #expect(sessions.first { $0.sessionID == "one-busy" }?.activity == .busy)
         #expect(sessions.first { $0.sessionID == "both-idle" }?.startedAt == later)

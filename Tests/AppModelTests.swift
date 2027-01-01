@@ -66,24 +66,42 @@ private final class LiveSpeakToastPresenterSpy: LiveSpeakToastPresenting {
     }
 }
 
-// Factored helper: makeTestAppModel returns a fully-wired AppModel with
-// test-scoped temp dirs, fake watcher, fake speech drivers, and unique
-// UserDefaults + Keychain services so parallel tests don't collide.
+// Claude sessions come from the live-session registry, so a test lists the ones
+// it wants, each running in the test's own process. Every test needs a registry
+// of its own: the default one holds the dev machine's real sessions.
+private func makeLiveSessionRegistry(in root: URL, running sessionIDs: [String] = []) throws -> ClaudeSessionRegistry {
+    let registry = ClaudeSessionRegistry(directory: root.appendingPathComponent("registry", isDirectory: true))
+    try FileManager.default.createDirectory(at: registry.directory, withIntermediateDirectories: true)
+    for sessionID in sessionIDs {
+        try registry.start(sessionID)
+    }
+    return registry
+}
+
+private extension ClaudeSessionRegistry {
+    func start(_ sessionID: String) throws {
+        let entry: [String: Any] = [
+            "pid": ProcessInfo.processInfo.processIdentifier,
+            "sessionId": sessionID,
+            "cwd": "/tmp/demo-project",
+            "startedAt": Int64(Date().timeIntervalSince1970 * 1000),
+            "entrypoint": "cli",
+        ]
+        try JSONSerialization.data(withJSONObject: entry).write(to: entryURL(sessionID))
+    }
+
+    func end(_ sessionID: String) throws {
+        try FileManager.default.removeItem(at: entryURL(sessionID))
+    }
+
+    private func entryURL(_ sessionID: String) -> URL {
+        directory.appendingPathComponent("\(sessionID).json", isDirectory: false)
+    }
+}
+
 // A CodexStorageService whose database doesn't exist, so it has no
 // sessions. Without overriding `threadDatabase`, tests that call .start()
 // would read the dev machine's real ~/.codex/state_5.sqlite.
-@MainActor
-private func sandboxedLiveSessionRegistry() -> ClaudeSessionRegistry {
-    // Nonexistent directory => loadLiveSessions() returns nil and
-    // AppModel falls back to the transcript walk, preserving the
-    // fixture-driven behavior these tests pin. Without this, the
-    // sidebar would reflect the dev machine's actually-running
-    // claude processes.
-    ClaudeSessionRegistry(
-        directory: URL(fileURLWithPath: "/var/empty/claude-tests-no-registry-\(UUID().uuidString)", isDirectory: true)
-    )
-}
-
 @MainActor
 private func sandboxedCodexStorageService() -> CodexStorageService {
     let nonexistentDB = URL(fileURLWithPath: "/var/empty/codex-tests-no-db-\(UUID().uuidString).sqlite", isDirectory: false)
@@ -175,14 +193,25 @@ private struct TestAppModelFixture {
     // routes here unless a test explicitly switches to ElevenLabs).
     let fakeDriver: FakeSpeechBackendDriver
     let projectsRoot: URL
+    let registry: ClaudeSessionRegistry
     let temporaryRoot: URL
     let userDefaults: UserDefaults
 
     func cleanup() {
         try? FileManager.default.removeItem(at: temporaryRoot)
     }
+
+    func setRegistryReadable(_ readable: Bool) throws {
+        try FileManager.default.setAttributes(
+            [.posixPermissions: readable ? 0o755 : 0],
+            ofItemAtPath: registry.directory.path
+        )
+    }
 }
 
+// A fully-wired AppModel with test-scoped temp dirs, fake watchers, fake speech
+// drivers, and unique UserDefaults + Keychain services so parallel tests don't
+// collide. Every transcript given belongs to a running session.
 @MainActor
 private func makeTestAppModel(
     transcripts: [String: String] = [:],
@@ -200,6 +229,10 @@ private func makeTestAppModel(
         let transcriptURL = projectDirectory.appendingPathComponent(name, isDirectory: false)
         try contents.write(to: transcriptURL, atomically: true, encoding: .utf8)
     }
+    let registry = try makeLiveSessionRegistry(
+        in: temporaryRoot,
+        running: transcripts.keys.map { String($0.dropLast(".jsonl".count)) }
+    )
 
     let userDefaults = InMemoryUserDefaults()
     configureUserDefaults(userDefaults)
@@ -224,7 +257,8 @@ private func makeTestAppModel(
         userDefaults: userDefaults,
         selectedTranscriptWatcher: watcher,
         liveReadWatcherFactory: { liveReadWatcher },
-        liveSessionRegistry: sandboxedLiveSessionRegistry(),
+        liveSessionRegistry: registry,
+        registryWatcher: FakeTranscriptFileWatcher(),
         keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)"),
         speechTextProcessor: speechTextProcessor
     )
@@ -235,6 +269,7 @@ private func makeTestAppModel(
         liveReadWatcher: liveReadWatcher,
         fakeDriver: fakeDriver,
         projectsRoot: projectsRoot,
+        registry: registry,
         temporaryRoot: temporaryRoot,
         userDefaults: userDefaults
     )
@@ -278,7 +313,8 @@ struct AppModelTests {
             speechController: SpeechController(),
             userDefaults: userDefaults,
             selectedTranscriptWatcher: watcher,
-            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            liveSessionRegistry: try makeLiveSessionRegistry(in: temporaryRoot, running: ["session-1"]),
+            registryWatcher: FakeTranscriptFileWatcher(),
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
 
@@ -334,7 +370,8 @@ struct AppModelTests {
             speechController: SpeechController(),
             userDefaults: userDefaults,
             selectedTranscriptWatcher: FakeTranscriptFileWatcher(),
-            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            liveSessionRegistry: try makeLiveSessionRegistry(in: temporaryRoot, running: ["session-1"]),
+            registryWatcher: FakeTranscriptFileWatcher(),
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
 
@@ -359,7 +396,7 @@ struct AppModelTests {
     // MARK: - Session load failures
 
     private func makeUnreadableFolder(in parent: URL) throws -> URL {
-        let folder = parent.appendingPathComponent("unreadable-projects", isDirectory: true)
+        let folder = parent.appendingPathComponent("unreadable-registry", isDirectory: true)
         try FileManager.default.createDirectory(
             at: folder,
             withIntermediateDirectories: true,
@@ -374,6 +411,7 @@ struct AppModelTests {
         let fixture = try makeTestAppModel()
         defer { fixture.cleanup() }
         try FileManager.default.removeItem(at: fixture.projectsRoot)
+        try FileManager.default.removeItem(at: fixture.registry.directory)
 
         await fixture.model.start()
 
@@ -388,23 +426,24 @@ struct AppModelTests {
         let temporaryRoot = fileManager.temporaryDirectory
             .appendingPathComponent("AgentsAloud-AppModelTests-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: temporaryRoot, withIntermediateDirectories: true)
-        // Unreadable, so ClaudeStorageService throws, while the sandboxed
+        // Unreadable, so the Claude side throws, while the sandboxed
         // Codex service returns [].
-        let projectsRoot = try makeUnreadableFolder(in: temporaryRoot)
+        let registryDirectory = try makeUnreadableFolder(in: temporaryRoot)
         let userDefaults = InMemoryUserDefaults()
         defer {
             // A folder that can't be read can't be deleted either.
-            try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: projectsRoot.path)
+            try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: registryDirectory.path)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
         let model = AppModel(
-            storageService: ClaudeStorageService(projectsRoot: projectsRoot),
+            storageService: ClaudeStorageService(projectsRoot: temporaryRoot),
             codexStorageService: sandboxedCodexStorageService(),
             speechController: SpeechController(),
             userDefaults: userDefaults,
             selectedTranscriptWatcher: FakeTranscriptFileWatcher(),
-            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            liveSessionRegistry: ClaudeSessionRegistry(directory: registryDirectory),
+            registryWatcher: FakeTranscriptFileWatcher(),
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
 
@@ -423,28 +462,29 @@ struct AppModelTests {
         let temporaryRoot = fileManager.temporaryDirectory
             .appendingPathComponent("AgentsAloud-AppModelTests-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: temporaryRoot, withIntermediateDirectories: true)
-        // Claude's projects root is unreadable → that source throws.
+        // Claude's session registry is unreadable → that source throws.
         // Codex serves one thread from its state DB → the sidebar
         // should show it, and the Claude failure stays log-only.
-        let projectsRoot = try makeUnreadableFolder(in: temporaryRoot)
+        let registryDirectory = try makeUnreadableFolder(in: temporaryRoot)
         let codexDBPath = temporaryRoot.appendingPathComponent("codex-state.sqlite", isDirectory: false)
         try makeCodexStateDatabase(at: codexDBPath, threads: [(id: "codex-thread-1", updatedAt: Date())])
         let userDefaults = InMemoryUserDefaults()
         defer {
             // A folder that can't be read can't be deleted either.
-            try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: projectsRoot.path)
+            try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: registryDirectory.path)
             try? fileManager.removeItem(at: temporaryRoot)
         }
 
         let model = AppModel(
-            storageService: ClaudeStorageService(projectsRoot: projectsRoot),
+            storageService: ClaudeStorageService(projectsRoot: temporaryRoot),
             codexStorageService: CodexStorageService(
                 threadDatabase: CodexThreadDatabase(path: codexDBPath)
             ),
             speechController: SpeechController(),
             userDefaults: userDefaults,
             selectedTranscriptWatcher: FakeTranscriptFileWatcher(),
-            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            liveSessionRegistry: ClaudeSessionRegistry(directory: registryDirectory),
+            registryWatcher: FakeTranscriptFileWatcher(),
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
 
@@ -470,6 +510,21 @@ struct AppModelTests {
         try Data("not a database".utf8).write(to: codexDBPath)
         await fixture.model.refreshSessions()
         #expect(fixture.model.sessions.map(\.id) == ["codex-thread-1"])
+    }
+
+    @Test
+    @MainActor
+    func unreadableRegistryKeepsItsSessions() async throws {
+        let fixture = try makeTestAppModel(transcripts: ["session-1.jsonl": fourMessageTranscript])
+        defer { fixture.cleanup() }
+        await fixture.model.start()
+        let sessions = fixture.model.sessions
+        #expect(sessions.map(\.id) == ["session-1"])
+
+        try fixture.setRegistryReadable(false)
+        defer { try? fixture.setRegistryReadable(true) }
+        await fixture.model.refreshSessions()
+        #expect(fixture.model.sessions == sessions)
     }
 
     @Test
@@ -652,9 +707,9 @@ struct AppModelTests {
     @Test
     @MainActor
     func staleSessionsNeverPadTheSidebar() async throws {
-        // Five fresh Codex sessions; Claude (walk fallback) has only a
-        // 10-day-old session. The stale session must not appear — no
-        // floor, no padding. This is the "five ancient Codex sessions
+        // Five fresh Codex sessions; Claude has only a transcript from ten
+        // days ago, with nothing running it. The stale session must not
+        // appear — no floor, no padding. This is the "five ancient Codex sessions
         // at the bottom of the sidebar" bug, with the sources swapped.
         let fileManager = FileManager.default
         let temporaryRoot = fileManager.temporaryDirectory
@@ -694,7 +749,8 @@ struct AppModelTests {
             speechController: SpeechController(),
             userDefaults: userDefaults,
             selectedTranscriptWatcher: FakeTranscriptFileWatcher(),
-            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            liveSessionRegistry: try makeLiveSessionRegistry(in: temporaryRoot),
+            registryWatcher: FakeTranscriptFileWatcher(),
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
 
@@ -707,8 +763,8 @@ struct AppModelTests {
     @Test
     @MainActor
     func sparseWindowStaysSparseInsteadOfPaddingWithRelics() async throws {
-        // One fresh Claude session, one stale Claude session, one
-        // stale Codex thread. Only the fresh session shows: a sparse
+        // One running Claude session, one that ended long ago, one
+        // stale Codex thread. Only the running session shows: a sparse
         // sidebar that reflects reality beats one padded with relics.
         let fileManager = FileManager.default
         let temporaryRoot = fileManager.temporaryDirectory
@@ -746,7 +802,8 @@ struct AppModelTests {
             speechController: SpeechController(),
             userDefaults: userDefaults,
             selectedTranscriptWatcher: FakeTranscriptFileWatcher(),
-            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            liveSessionRegistry: try makeLiveSessionRegistry(in: temporaryRoot, running: ["fresh-claude"]),
+            registryWatcher: FakeTranscriptFileWatcher(),
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
 
@@ -988,7 +1045,8 @@ struct AppModelTests {
             speechController: controller,
             userDefaults: userDefaults,
             selectedTranscriptWatcher: watcher,
-            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            liveSessionRegistry: try makeLiveSessionRegistry(in: temporaryRoot, running: ["session-1"]),
+            registryWatcher: FakeTranscriptFileWatcher(),
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
         defer {
@@ -1068,7 +1126,8 @@ struct AppModelTests {
             speechController: controller,
             userDefaults: userDefaults,
             selectedTranscriptWatcher: watcher,
-            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            liveSessionRegistry: try makeLiveSessionRegistry(in: temporaryRoot, running: ["session-1"]),
+            registryWatcher: FakeTranscriptFileWatcher(),
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
         defer {
@@ -1148,7 +1207,8 @@ struct AppModelTests {
             speechController: controller,
             userDefaults: userDefaults,
             selectedTranscriptWatcher: watcher,
-            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            liveSessionRegistry: try makeLiveSessionRegistry(in: temporaryRoot, running: ["session-1"]),
+            registryWatcher: FakeTranscriptFileWatcher(),
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
         defer {
@@ -1465,7 +1525,8 @@ struct AppModelTests {
             userDefaults: userDefaults,
             selectedTranscriptWatcher: selectedWatcher,
             liveReadWatcherFactory: { liveReadWatcher },
-            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            liveSessionRegistry: try makeLiveSessionRegistry(in: temporaryRoot, running: ["session-a", "session-b"]),
+            registryWatcher: FakeTranscriptFileWatcher(),
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
         defer {
@@ -1551,7 +1612,8 @@ struct AppModelTests {
             userDefaults: InMemoryUserDefaults(),
             selectedTranscriptWatcher: selectedWatcher,
             liveReadWatcherFactory: { liveReadWatcher },
-            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            liveSessionRegistry: try makeLiveSessionRegistry(in: temporaryRoot, running: ["live", "other"]),
+            registryWatcher: FakeTranscriptFileWatcher(),
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
         model.showOnlyFinalAssistantMessages = true
@@ -1635,7 +1697,8 @@ struct AppModelTests {
             userDefaults: userDefaults,
             selectedTranscriptWatcher: selectedWatcher,
             liveReadWatcherFactory: { liveReadWatcher },
-            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            liveSessionRegistry: try makeLiveSessionRegistry(in: temporaryRoot, running: ["session-a", "session-b"]),
+            registryWatcher: FakeTranscriptFileWatcher(),
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)")
         )
         defer {
@@ -1856,7 +1919,8 @@ struct AppModelTests {
             speechController: controller,
             userDefaults: userDefaults,
             selectedTranscriptWatcher: watcher,
-            liveSessionRegistry: sandboxedLiveSessionRegistry(),
+            liveSessionRegistry: try makeLiveSessionRegistry(in: temporaryRoot, running: ["session-1"]),
+            registryWatcher: FakeTranscriptFileWatcher(),
             keychain: KeychainStorage(service: "AgentsAloud-AppModelTests-\(UUID().uuidString)"),
             speechTextProcessor: processor
         )
@@ -2061,9 +2125,7 @@ struct AppModelTests {
         }
 
         // session-2 closes while its messages wait.
-        try FileManager.default.removeItem(
-            at: fixture.projectsRoot.appendingPathComponent("demo-project/session-2.jsonl")
-        )
+        try fixture.registry.end("session-2")
         await model.refreshSessions()
         #expect(model.sessions.map(\.id) == ["session-1"])
 
@@ -2184,12 +2246,13 @@ struct AppModelTests {
         try await waitUntil { model.transcriptMessages.count == 4 }
         model.setLiveReadEnabled(true)
 
-        try FileManager.default.removeItem(at: url("session-1", in: fixture))
+        try fixture.registry.end("session-1")
         await model.refreshSessions()
         #expect(model.sessions.isEmpty)
 
         try (fourMessageTranscript + reply("while-away", session: "session-1", secondsFromNow: 0))
             .write(to: url("session-1", in: fixture), atomically: true, encoding: .utf8)
+        try fixture.registry.start("session-1")
         await model.refreshSessions()
         #expect(model.liveReadSessionIDs == ["session-1"])
         // What it says on its return is read, what came before is not.
@@ -2209,16 +2272,19 @@ struct AppModelTests {
         model.autoLiveSpeakNewSessions = true
         await model.start()
 
-        let transcript = fourMessageTranscript.replacingOccurrences(of: "session-1", with: "session-2")
-        try transcript.write(to: url("session-2", in: fixture), atomically: true, encoding: .utf8)
+        try fourMessageTranscript.replacingOccurrences(of: "session-1", with: "session-2")
+            .write(to: url("session-2", in: fixture), atomically: true, encoding: .utf8)
+        try fixture.registry.start("session-2")
         await model.refreshSessions()
         let turnOff = try #require(spy.turnOffActions.first)
         turnOff()
 
-        try FileManager.default.removeItem(at: url("session-2", in: fixture))
+        try fixture.registry.end("session-2")
         await model.refreshSessions()
-        try transcript.write(to: url("session-2", in: fixture), atomically: true, encoding: .utf8)
+        #expect(model.sessions.map(\.id) == ["session-1"])
+        try fixture.registry.start("session-2")
         await model.refreshSessions()
+        #expect(model.sessions.count == 2)
         #expect(model.liveReadSessionIDs.isEmpty)
         #expect(spy.presentedSessions.count == 1)
     }
@@ -2237,6 +2303,7 @@ struct AppModelTests {
         try (reply("copied-history", session: "session-2", secondsFromNow: -3_600)
             + reply("quick-reply", session: "session-2", secondsFromNow: 0))
             .write(to: url("session-2", in: fixture), atomically: true, encoding: .utf8)
+        try fixture.registry.start("session-2")
         await model.refreshSessions()
         try await waitUntil { !fixture.fakeDriver.startedRequests.isEmpty }
         #expect(fixture.fakeDriver.startedRequests.map(\.messageID) == ["quick-reply"])
@@ -2290,27 +2357,21 @@ struct AppModelTests {
         let fixture = try makeTestAppModel()
         defer { fixture.cleanup() }
         let model = fixture.model
-        func setReadable(_ readable: Bool) throws {
-            try FileManager.default.setAttributes(
-                [.posixPermissions: readable ? 0o755 : 0o000],
-                ofItemAtPath: fixture.projectsRoot.path
-            )
-        }
-        defer { try? setReadable(true) }
+        defer { try? fixture.setRegistryReadable(true) }
 
-        try setReadable(false)
+        try fixture.setRegistryReadable(false)
         await model.start()
         #expect(model.errorMessage != nil)
         model.dismissErrorMessage()
         await model.refreshSessions()
         #expect(model.errorMessage == nil)
 
-        try setReadable(true)
+        try fixture.setRegistryReadable(true)
         await model.refreshSessions()
-        try setReadable(false)
+        try fixture.setRegistryReadable(false)
         await model.refreshSessions()
         #expect(model.errorMessage != nil)
-        try setReadable(true)
+        try fixture.setRegistryReadable(true)
         await model.refreshSessions()
         #expect(model.errorMessage == nil)
     }
@@ -2329,7 +2390,7 @@ struct AppModelTests {
 
         await model.start()
 
-        // Launch baseline: the session already on disk is "existing",
+        // Launch baseline: the session already running is "existing",
         // not "new" — no auto-enable, no toast.
         #expect(model.liveReadSessionIDs.isEmpty)
         #expect(spy.presentedSessions.isEmpty)
@@ -2340,6 +2401,7 @@ struct AppModelTests {
             .appendingPathComponent("demo-project", isDirectory: true)
             .appendingPathComponent("session-2.jsonl", isDirectory: false)
         try sessionTwoTranscript.write(to: url, atomically: true, encoding: .utf8)
+        try fixture.registry.start("session-2")
         await model.refreshSessions()
 
         #expect(model.liveReadSessionIDs == ["session-2"])
@@ -2375,6 +2437,7 @@ struct AppModelTests {
             .appendingPathComponent("demo-project", isDirectory: true)
             .appendingPathComponent("session-2.jsonl", isDirectory: false)
         try sessionTwoTranscript.write(to: url, atomically: true, encoding: .utf8)
+        try fixture.registry.start("session-2")
         await model.refreshSessions()
 
         #expect(model.sessions.count == 2)

@@ -24,7 +24,7 @@ Sources/
 │   └── ...
 ├── Services/             I/O and actors
 │   ├── ClaudeSessionRegistry     reads ~/.claude/sessions/ (live CLI processes; sidebar source)
-│   ├── ClaudeStorageService      actor; summarizes live sessions' JSONL (walk fallback), mtime/size-cached
+│   ├── ClaudeStorageService      actor; summarizes live sessions' JSONL, mtime-cached
 │   ├── ClaudeTranscriptParser    nonisolated; Claude JSONL → TranscriptMessage[]
 │   ├── CodexStorageService       actor; session list from the database, backward + incremental rollout loads
 │   ├── CodexThreadDatabase       SQLite session index reader; freshest root/sqlite state_5.sqlite under ~/.codex/
@@ -97,7 +97,7 @@ Sources/
   contention under concurrent JSON parsing. The per-session summarize
   is mostly CPU-bound and Apple's allocator serializes anyway.
   See: [ClaudeStorageService.swift](Sources/Services/ClaudeStorageService.swift)
-  top-of-file comment.
+  (`loadSessions`).
 
 - **Codex sessions are indexed via SQLite, snapshotted before every
   read.** The `threads` table is the authoritative session list;
@@ -188,7 +188,7 @@ Sources/
   known sessions. Treating failure as "no sessions" purges Live Speak and read
   state, and the next pass auto-enables Live Speak on everything as new. This
   shipped: overlapping registry events cancelled each other's refreshes.
-  The reverse holds too: a missing projects folder or Codex database means
+  The reverse holds too: a missing session registry or Codex database means
   that agent isn't installed, which is no sessions and no error.
 
 - **No sidebar floor, no padding — sparse is correct.** The old
@@ -196,13 +196,11 @@ Sources/
   wild as five ancient Codex sessions at the bottom of the sidebar);
   it's gone on purpose. Each source enforces its own window and the
   merge is a pure sort: Claude is live-only (registry; windowless by
-  construction, 24h walk window only as the no-registry fallback),
-  Codex gets a tight 1-hour window — researched 2026-06: there is no
+  construction), Codex gets a tight 1-hour window — researched 2026-06: there is no
   Codex live-process signal (the app-server protocol only covers
   threads a client itself owns; every third-party viewer falls back
   to recency), so a short window is the honest approximation of
-  "live". The services' `minimumCount` walk-floor parameters survive
-  for API compatibility but AppModel passes 0.
+  "live".
 
 - **Claude has no authoritative HISTORICAL session index** — the JSONL
   filesystem is the source of truth for past sessions. We've checked:
@@ -215,10 +213,8 @@ Sources/
   `~/.claude/sessions/`** (one JSON file per running process — the
   same data `claude agents --json` prints, read directly). Product
   decision: the app is a companion for conversations the user is
-  actively having; a recency window of closed sessions is noise. The
-  24h walk survives only as the fallback when the registry directory
-  doesn't exist (older CLI versions). Hard-won registry facts,
-  verified empirically (claude CLI 2.1.17x, 2026-06):
+  actively having; a recency window of closed sessions is noise.
+  Hard-won registry facts, verified empirically (claude CLI 2.1.17x, 2026-06):
   - `entrypoint` is the discriminator, NOT `kind`: terminal sessions
     are "cli", the desktop app is "claude-desktop", and
     `claude --print` runs register as "sdk-cli" while still claiming
@@ -450,8 +446,8 @@ Sources/
   `activityTimestamp` is `lastActivityAt ?? modifiedAt` so the live
   path's placeholder summaries (registry entry exists, JSONL doesn't
   yet) don't sink to `.distantPast`. `modifiedAt` deliberately stays
-  the file mtime — the summary cache key and the walk's recency window
-  both want "when did these bytes change."
+  the file mtime — the summary cache key wants "when did these bytes
+  change."
   - Derived from parsed messages rather than a subtype denylist ON
     PURPOSE: the next bookkeeping record type Anthropic ships is inert
     without us touching anything.

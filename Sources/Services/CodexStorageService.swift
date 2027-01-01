@@ -44,18 +44,12 @@ actor CodexStorageService {
         self.maximumScanBytes = maximumScanBytes
     }
 
-    // Same shape as ClaudeStorageService.loadSessions: only return
-    // sessions whose transcript was modified since `since`, padded
-    // up to `minimumCount` from the next-most-recent set if too few
-    // qualify.
+    // Sessions active since `since`, newest first.
     //
     // No database means Codex isn't installed, so there are no sessions. Any
     // other failure throws: the caller then keeps the sessions it last had,
     // where an empty list would drop them all.
-    func loadSessions(
-        since: Date = .distantPast,
-        minimumCount: Int = 5
-    ) throws -> [SessionSummary] {
+    func loadSessions(since: Date = .distantPast) throws -> [SessionSummary] {
         try PerfLog.time("CodexStorage.loadSessions") {
             let rows: [CodexThreadDatabase.Row]
             do {
@@ -64,30 +58,8 @@ actor CodexStorageService {
                 return []
             }
             logger.info("Codex DB returned \(rows.count, privacy: .public) thread rows")
-            return Self.applyRecencyWindow(
-                rows.map(Self.summary(from:)),
-                since: since,
-                minimumCount: minimumCount
-            )
+            return rows.filter { $0.updatedAt >= since }.map(Self.summary(from:))
         }
-    }
-
-    // Same recency policy as the Claude side's walk-until-enough:
-    // everything inside the window always qualifies; older sessions
-    // only pad the result up to `minimumCount` when the window alone
-    // falls short. Assumes `summaries` is sorted newest-first (the DB
-    // query orders by updated_ms DESC), so `prefix` takes the most
-    // recent older sessions as padding.
-    private nonisolated static func applyRecencyWindow(
-        _ summaries: [SessionSummary],
-        since: Date,
-        minimumCount: Int
-    ) -> [SessionSummary] {
-        let inWindow = summaries.filter { ($0.modifiedAt ?? .distantPast) >= since }
-        if inWindow.count >= minimumCount {
-            return inWindow
-        }
-        return Array(summaries.prefix(minimumCount))
     }
 
     private nonisolated static func summary(from row: CodexThreadDatabase.Row) -> SessionSummary {

@@ -26,9 +26,8 @@ struct LiveClaudeSession: Hashable {
 
 // Sidebar-facing liveness of a session. Lives on SessionSummary so
 // views can render a status indicator without knowing about the
-// registry. `.notLive` covers Codex sessions and walk-fallback Claude
-// sessions; `.liveUnknown` covers live sessions whose registry entry
-// has no status field (desktop app).
+// registry. `.notLive` covers Codex sessions; `.liveUnknown` covers
+// live sessions whose registry entry has no status field (desktop app).
 enum SessionLiveness: Hashable {
     case notLive
     case liveBusy

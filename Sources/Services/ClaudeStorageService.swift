@@ -17,88 +17,22 @@ actor ClaudeStorageService {
         self.projectsRoot = projectsRoot
     }
 
-    // Load sessions whose transcript files were modified after `since`.
-    // If fewer than `minimumCount` sessions qualify, also include enough of
-    // the next-most-recent sessions (regardless of age) to reach that floor —
-    // so the sidebar never looks empty just because the user hasn't used
-    // Claude Code in the last day.
+    // Summarize exactly the running sessions. The transcript path is
+    // constructed from the registry's cwd + sessionID; a session whose
+    // JSONL doesn't exist yet (brand-new, nothing said) still gets a
+    // placeholder summary so it appears in the sidebar immediately.
     //
-    // Tests pass `since: .distantPast` to load everything they wrote.
-    func loadSessions(
-        since: Date = .distantPast,
-        minimumCount: Int = 5
-    ) async throws -> [SessionSummary] {
-        try await PerfLog.time("Storage.loadSessions") {
-            try await _loadSessions(since: since, minimumCount: minimumCount)
-        }
-    }
-
-    // NB: This runs sequentially by design. An earlier version fanned out the
+    // NB: One after another by design. An earlier version fanned out the
     // per-session summarize work over a `withThrowingTaskGroup` so cold-start
     // could use multiple cores, but under measurement that REGRESSED wall time
     // by 2-4x on Apple Silicon — each task's individual runtime ballooned
     // 20-50x under any concurrency level (cap=1..10 all tested). Root cause
     // appears to be memory-allocator / Foundation contention when many threads
     // churn through JSON decoder instances, ISO8601DateFormatter construction,
-    // and per-line small-object allocation simultaneously. Sequential
-    // cold-start is fast enough now that we're only loading a 24-hour window
-    // (typically a handful of sessions) plus a floor for the empty-state case.
-    // If this ever becomes a bottleneck the right fix is probably an
-    // incremental / streaming parser that allocates less per line, not
-    // parallelization.
-    private func _loadSessions(since: Date, minimumCount: Int) async throws -> [SessionSummary] {
-        let sortedCandidates = try enumerateCandidates()  // sorted mtime desc
-
-        // Walk-until-enough policy:
-        //  - Always process everything within the `since` window
-        //    (whatever valid summaries those produce).
-        //  - If the valid count ends up below `minimumCount`, keep
-        //    walking past the window into older candidates until
-        //    the floor is met or we run out.
-        //
-        // We deliberately do NOT precompute a target from a count of
-        // raw within-window candidates — a burst of ai-title-only
-        // artifacts from the CLI rewriter could make `withinWindow`
-        // much larger than the number of real sessions there, then
-        // force the loop to walk far into old history making up the
-        // difference. Instead, the stop condition reads the accreted
-        // `sessions.count` directly against `minimumCount`.
-        var sessions: [SessionSummary] = []
-        var walkedPaths: [String] = []
-        for candidate in sortedCandidates {
-            let withinWindow = candidate.modifiedAt >= since
-            // Stop once we're outside the window AND we've collected
-            // enough valid sessions for the floor.
-            if !withinWindow && sessions.count >= minimumCount {
-                break
-            }
-            walkedPaths.append(candidate.url.path)
-
-            if let summary = try await cachedOrComputedSummary(for: candidate) {
-                sessions.append(summary)
-            }
-            // nil = artifact — walk past it
-        }
-
-        let validPaths = Set(walkedPaths)
-        sessionSummaryCache = sessionSummaryCache.filter { validPaths.contains($0.key) }
-        transcriptCache = transcriptCache.filter { validPaths.contains($0.key) }
-        customTitleScanStates = customTitleScanStates.filter { validPaths.contains($0.key) }
-
-        return sessions
-    }
-
-    // Live-registry path: summarize exactly the running sessions —
-    // no directory walking, no recency window. The transcript path is
-    // constructed from the registry's cwd + sessionID; a session whose
-    // JSONL doesn't exist yet (brand-new, nothing said) still gets a
-    // placeholder summary so it appears in the sidebar immediately.
-    // Summary-cache entries are shared with the walk path (the cache
-    // stores base summaries; live name/liveness overrides are applied
-    // after retrieval) and deliberately NOT evicted here — live mode
-    // sees only a handful of paths per refresh, and evicting to that
-    // set would cold-start the walk fallback.
-    func loadSessions(live liveSessions: [LiveClaudeSession]) async throws -> [SessionSummary] {
+    // and per-line small-object allocation simultaneously. If this ever
+    // becomes a bottleneck the right fix is probably an incremental /
+    // streaming parser that allocates less per line, not parallelization.
+    func loadSessions(live liveSessions: [LiveClaudeSession]) async -> [SessionSummary] {
         await PerfLog.time("Storage.loadSessionsLive") {
             var summaries: [SessionSummary] = []
             for live in liveSessions {
@@ -113,6 +47,12 @@ actor ClaudeStorageService {
                     summaries.append(fallbackSummary(for: live))
                 }
             }
+
+            let runningPaths = Set(summaries.map(\.transcriptURL.path))
+            sessionSummaryCache = sessionSummaryCache.filter { runningPaths.contains($0.key) }
+            transcriptCache = transcriptCache.filter { runningPaths.contains($0.key) }
+            customTitleScanStates = customTitleScanStates.filter { runningPaths.contains($0.key) }
+
             return summaries.sorted {
                 ($0.modifiedAt ?? .distantPast) > ($1.modifiedAt ?? .distantPast)
             }
@@ -174,8 +114,7 @@ actor ClaudeStorageService {
         }
 
         let modifiedAt = fileModificationDate(for: transcriptURL) ?? live.startedAt
-        let candidate = TranscriptCandidate(url: transcriptURL, modifiedAt: modifiedAt)
-        guard let summary = try await cachedOrComputedSummary(for: candidate) else {
+        guard let summary = try await cachedOrComputedSummary(for: transcriptURL, modifiedAt: modifiedAt) else {
             // The artifact filter rejected the file's content (e.g.
             // nothing speakable yet) — but a live session is never an
             // artifact; placeholder until real content lands.
@@ -228,13 +167,11 @@ actor ClaudeStorageService {
         return nil
     }
 
-    // Shared summary lookup for the walk and live paths: cache hit
-    // keyed on the transcript's mtime, else a
-    // fresh head+tail summarize. Returns nil for artifact files (the
-    // ai-title-only JSONLs the CLI rewriter leaves behind).
-    private func cachedOrComputedSummary(for candidate: TranscriptCandidate) async throws -> SessionSummary? {
-        if let cached = sessionSummaryCache[candidate.url.path],
-           cached.modifiedAt == candidate.modifiedAt {
+    // The summary from last time if the transcript's mtime hasn't moved, else
+    // a fresh head+tail summarize. Nil when the file holds no messages yet.
+    private func cachedOrComputedSummary(for url: URL, modifiedAt: Date) async throws -> SessionSummary? {
+        if let cached = sessionSummaryCache[url.path],
+           cached.modifiedAt == modifiedAt {
             return cached.summary
         }
 
@@ -252,81 +189,32 @@ actor ClaudeStorageService {
         do {
             scanState = try PerfLog.time("Storage.customTitleScan") {
                 try TranscriptCustomTitleScanner.scan(
-                    url: candidate.url,
-                    resumingFrom: customTitleScanStates[candidate.url.path]
+                    url: url,
+                    resumingFrom: customTitleScanStates[url.path]
                 )
             }
-            customTitleScanStates[candidate.url.path] = scanState
+            customTitleScanStates[url.path] = scanState
         } catch {
             scanSucceeded = false
-            scanState = customTitleScanStates[candidate.url.path] ?? CustomTitleScanState()
+            scanState = customTitleScanStates[url.path] ?? CustomTitleScanState()
             logger.error(
-                "Custom-title scan failed for \(candidate.url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                "Custom-title scan failed for \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)"
             )
         }
         guard let summary = try await Self.summarize(
-            candidate: candidate,
+            url: url,
+            modifiedAt: modifiedAt,
             deepScannedCustomTitle: scanState.latestCustomTitle
         ) else {
             return nil
         }
         if scanSucceeded {
-            sessionSummaryCache[candidate.url.path] = CachedSessionSummary(
-                modifiedAt: candidate.modifiedAt,
+            sessionSummaryCache[url.path] = CachedSessionSummary(
+                modifiedAt: modifiedAt,
                 summary: summary
             )
         }
         return summary
-    }
-
-    private func enumerateCandidates() throws -> [TranscriptCandidate] {
-        let projectURLs: [URL]
-        do {
-            projectURLs = try fileManager.contentsOfDirectory(
-                at: projectsRoot,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsSubdirectoryDescendants]
-            )
-        } catch CocoaError.fileReadNoSuchFile {
-            // No Claude Code on this Mac, or never used. Any other failure
-            // must throw: the caller keeps its known sessions only then.
-            return []
-        }
-
-        var transcriptCandidates: [TranscriptCandidate] = []
-
-        for projectURL in projectURLs {
-            do {
-                let values = try projectURL.resourceValues(forKeys: [.isDirectoryKey])
-                guard values.isDirectory == true else {
-                    continue
-                }
-
-                let childURLs = try fileManager.contentsOfDirectory(
-                    at: projectURL,
-                    includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
-                    options: [.skipsHiddenFiles]
-                )
-
-                for childURL in childURLs where childURL.pathExtension == "jsonl" {
-                    let childValues = try childURL.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey])
-                    guard childValues.isRegularFile == true else {
-                        continue
-                    }
-
-                    transcriptCandidates.append(TranscriptCandidate(
-                        url: childURL,
-                        modifiedAt: childValues.contentModificationDate ?? .distantPast
-                    ))
-                }
-            } catch {
-                logger.error(
-                    "Skipping project directory \(projectURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
-                )
-            }
-        }
-
-        return transcriptCandidates.sorted { $0.modifiedAt > $1.modifiedAt }
     }
 
     // Per-file summarize work. Reads only a head chunk + a tail
@@ -363,7 +251,8 @@ actor ClaudeStorageService {
     private static let summaryTailMaxBytes = 32 * 1024
 
     private nonisolated static func summarize(
-        candidate: TranscriptCandidate,
+        url: URL,
+        modifiedAt: Date,
         deepScannedCustomTitle: String?
     ) async throws -> SessionSummary? {
         // Widen the tail until it holds at least one visible message or
@@ -378,22 +267,22 @@ actor ClaudeStorageService {
         // cache miss, and the exponential retry totals at most 2x the
         // final window.
         var tailBytes = summaryTailMaxBytes
-        var tail = try TranscriptTailReader.readTrailingWindow(url: candidate.url, windowSize: tailBytes)
+        var tail = try TranscriptTailReader.readTrailingWindow(url: url, windowSize: tailBytes)
         while !tail.coversWholeFile,
               !ClaudeTranscriptParser.containsVisibleMessage(String(decoding: tail.data, as: UTF8.self)) {
             tailBytes *= 2
-            tail = try TranscriptTailReader.readTrailingWindow(url: candidate.url, windowSize: tailBytes)
+            tail = try TranscriptTailReader.readTrailingWindow(url: url, windowSize: tailBytes)
         }
         if tailBytes != summaryTailMaxBytes {
             PerfLog.mark("Storage.summarize widenedTailTo=\(tailBytes)")
         }
 
-        let head = try TranscriptTailReader.readLeadingLines(url: candidate.url, count: summaryHeadLineLimit)
+        let head = try TranscriptTailReader.readLeadingLines(url: url, count: summaryHeadLineLimit)
         let combined = String(decoding: head + Data("\n".utf8) + tail.data, as: UTF8.self)
         return ClaudeTranscriptParser.summarizeTranscript(
             combined,
-            fileURL: candidate.url,
-            modifiedAt: candidate.modifiedAt,
+            fileURL: url,
+            modifiedAt: modifiedAt,
             deepScannedCustomTitle: deepScannedCustomTitle
         )
     }
@@ -621,11 +510,6 @@ actor ClaudeStorageService {
 
         return try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
-}
-
-private struct TranscriptCandidate: Sendable {
-    let url: URL
-    let modifiedAt: Date
 }
 
 private struct CachedSessionSummary {

@@ -236,8 +236,8 @@ struct ClaudeTranscriptParserTests {
 
         #expect(summary?.lastActivityAt == lastRealTurn)
         #expect(summary?.activityTimestamp == lastRealTurn)
-        // modifiedAt keeps mtime semantics — the summary cache key and
-        // the walk's recency window both depend on it.
+        // modifiedAt keeps mtime semantics — the summary cache is keyed
+        // on it.
         #expect(summary?.modifiedAt == fileModifiedAt)
     }
 

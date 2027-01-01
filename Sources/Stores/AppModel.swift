@@ -76,10 +76,7 @@ final class AppModel {
     // live-process signal (researched 2026-06: the field universally
     // falls back to recency, and the app-server protocol only covers
     // threads a client itself owns), gets a tight 1-hour window as the
-    // honest approximation of "live". The 24-hour window survives only
-    // for the Claude walk fallback (claude versions without a
-    // live-session registry).
-    private static let claudeFallbackLookback: TimeInterval = 24 * 60 * 60
+    // honest approximation of "live".
     private static let codexLookback: TimeInterval = 60 * 60
 
     private let storageService: ClaudeStorageService
@@ -890,9 +887,8 @@ final class AppModel {
 
         // Watch the live-session registry directory so a claude
         // process starting or exiting updates the sidebar immediately.
-        // Failures are log-only: the registry is an optional signal
-        // (older CLI versions don't maintain one) and the 5s poll
-        // keeps working without it.
+        // Failures are log-only: without Claude Code there is nothing
+        // to watch, and the 5s poll keeps working without it.
         registryWatcher.startWatching(
             fileURL: liveSessionRegistry.directory,
             onChange: { [weak self] in
@@ -1106,30 +1102,17 @@ final class AppModel {
         // The Claude side is live-only: the sidebar shows conversations
         // the user is actively having, sourced from the live-session
         // registry (running claude processes), not a recency window of
-        // transcript files. The walk is the fallback for claude
-        // versions that don't maintain a registry (loadLiveSessions()
-        // returns nil only when the directory doesn't exist).
-        let liveSessions = liveSessionRegistry.loadLiveSessions()
-
-        // Load both sources in parallel; each enforces its own window
-        // (minimumCount: 0 = no padding past it), so the merge below
-        // is a pure sort. A single-source failure stays log-only while
-        // the other source still produces sessions — a populated
-        // sidebar beats a banner on every poll tick. It becomes
-        // user-facing only when the sidebar would otherwise be empty,
-        // with nothing on screen to explain why.
-        async let claudeTask: [SessionSummary] = {
-            if let liveSessions {
-                return try await storageService.loadSessions(live: liveSessions)
-            }
-            return try await storageService.loadSessions(
-                since: Date().addingTimeInterval(-Self.claudeFallbackLookback),
-                minimumCount: 0
-            )
-        }()
+        // transcript files.
+        //
+        // Load both sources in parallel; each enforces its own window,
+        // so the merge below is a pure sort. A single-source failure
+        // stays log-only while the other source still produces sessions —
+        // a populated sidebar beats a banner on every poll tick. It
+        // becomes user-facing only when the sidebar would otherwise be
+        // empty, with nothing on screen to explain why.
+        async let claudeTask = storageService.loadSessions(live: try liveSessionRegistry.loadLiveSessions())
         async let codexTask = codexStorageService.loadSessions(
-            since: Date().addingTimeInterval(-Self.codexLookback),
-            minimumCount: 0
+            since: Date().addingTimeInterval(-Self.codexLookback)
         )
 
         var aggregated: [SessionSummary] = []
@@ -1143,10 +1126,7 @@ final class AppModel {
             aggregated.append(contentsOf: try await claudeTask)
         } catch {
             failures.append((.claude, error))
-            let liveIDs = liveSessions.map { Set($0.map(\.sessionID)) }
-            aggregated.append(contentsOf: existingSessions.filter {
-                $0.source == .claude && (liveIDs?.contains($0.id) ?? true)
-            })
+            aggregated.append(contentsOf: existingSessions.filter { $0.source == .claude })
             logger.error("Claude storage load failed: \(error.localizedDescription, privacy: .public)")
         }
 

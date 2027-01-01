@@ -10,9 +10,8 @@ struct SessionSummary: Identifiable, Hashable {
     let id: String
     let summary: String
     let firstPrompt: String?
-    // The transcript file's mtime. Storage-layer plumbing: cache
-    // validity and the walk's recency window both want "when did these
-    // bytes last change," which is exactly what this is.
+    // When the transcript last changed: the file's mtime for Claude,
+    // Codex's own record of it for Codex.
     let modifiedAt: Date?
     // When something the USER CAN SEE last happened — the timestamp of
     // the newest line that parses into a TranscriptMessage. Distinct
@@ -30,10 +29,8 @@ struct SessionSummary: Identifiable, Hashable {
     let projectPath: String
     let transcriptURL: URL
     // Whether a running CLI process currently owns this session.
-    // Drives the sidebar status dot and exempts the session from the
-    // recency window (an open-but-idle session stays visible however
-    // old its transcript's mtime is). Defaults to .notLive so Codex
-    // and walk-fallback construction sites don't change.
+    // Drives the sidebar status dot. Codex has no such signal, so its
+    // sessions keep the default.
     let liveness: SessionLiveness
 
     init(
