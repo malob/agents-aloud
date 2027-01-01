@@ -4,14 +4,15 @@ import Testing
 
 private extension ClaudeStorageService {
     // Loads "session-1", the one session these tests write, as if it were
-    // running. It has no name of its own, so its title comes from the transcript.
-    func loadSessions() async throws -> [SessionSummary] {
+    // running. Without a name in the registry, its title comes from the
+    // transcript.
+    func loadSessions(name: String? = nil) async throws -> [SessionSummary] {
         await loadSessions(live: [
             LiveClaudeSession(
                 pid: ProcessInfo.processInfo.processIdentifier,
                 sessionID: "session-1",
                 cwd: "/tmp/demo-project",
-                name: nil,
+                name: name,
                 activity: nil,
                 startedAt: Date()
             ),
@@ -520,6 +521,24 @@ struct ClaudeStorageServiceTests {
         let service = ClaudeStorageService(projectsRoot: projectsRoot)
         let sessions = try await service.loadSessions()
         #expect(sessions.first?.summary == "My real name")
+    }
+
+    // The transcript isn't searched for a title while the registry has one, and
+    // that must not be mistaken for having searched and found none.
+    @Test
+    func sidebarTitleFallsBackToTheTranscriptWhenTheRegistryNameGoesAway() async throws {
+        let projectsRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-StorageTests-\(UUID().uuidString)", isDirectory: true)
+        let projectDirectory = projectsRoot.appendingPathComponent("demo-project", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: projectsRoot) }
+        try buriedRenameTranscript(customTitle: "In the transcript")
+            .write(to: projectDirectory.appendingPathComponent("session-1.jsonl"), atomically: true, encoding: .utf8)
+
+        let service = ClaudeStorageService(projectsRoot: projectsRoot)
+        for (name, title) in [("In the registry", "In the registry"), (nil, "In the transcript"), ("Again", "Again")] {
+            #expect(try await service.loadSessions(name: name).map(\.summary) == [title])
+        }
     }
 
     @Test

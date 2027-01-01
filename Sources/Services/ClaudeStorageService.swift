@@ -114,7 +114,11 @@ actor ClaudeStorageService {
         }
 
         let modifiedAt = fileModificationDate(for: transcriptURL) ?? live.startedAt
-        guard let summary = try await cachedOrComputedSummary(for: transcriptURL, modifiedAt: modifiedAt) else {
+        guard let summary = try await cachedOrComputedSummary(
+            for: transcriptURL,
+            modifiedAt: modifiedAt,
+            needsTitle: live.name == nil
+        ) else {
             // The artifact filter rejected the file's content (e.g.
             // nothing speakable yet) — but a live session is never an
             // artifact; placeholder until real content lands.
@@ -169,9 +173,16 @@ actor ClaudeStorageService {
 
     // The summary from last time if the transcript's mtime hasn't moved, else
     // a fresh head+tail summarize. Nil when the file holds no messages yet.
-    private func cachedOrComputedSummary(for url: URL, modifiedAt: Date) async throws -> SessionSummary? {
+    // `needsTitle` is false when the registry already names the session, which
+    // always wins over anything in the transcript.
+    private func cachedOrComputedSummary(
+        for url: URL,
+        modifiedAt: Date,
+        needsTitle: Bool
+    ) async throws -> SessionSummary? {
         if let cached = sessionSummaryCache[url.path],
-           cached.modifiedAt == modifiedAt {
+           cached.modifiedAt == modifiedAt,
+           cached.titleWasScanned || !needsTitle {
             return cached.summary
         }
 
@@ -181,39 +192,37 @@ actor ClaudeStorageService {
         // bytes. See TranscriptCustomTitleScanner for why the head+tail
         // window alone misses dormant-session renames. A scan I/O
         // failure keeps the previous state (its checkpoint never
-        // advanced) AND skips the summary cache below, so the very next
-        // refresh retries the same byte range instead of pinning a
+        // advanced) and leaves the summary marked unscanned, so the very
+        // next refresh retries the same byte range instead of pinning a
         // titleless summary under the current mtime.
-        var scanSucceeded = true
-        let scanState: CustomTitleScanState
-        do {
-            scanState = try PerfLog.time("Storage.customTitleScan") {
-                try TranscriptCustomTitleScanner.scan(
-                    url: url,
-                    resumingFrom: customTitleScanStates[url.path]
+        var titleWasScanned = false
+        if needsTitle {
+            do {
+                customTitleScanStates[url.path] = try PerfLog.time("Storage.customTitleScan") {
+                    try TranscriptCustomTitleScanner.scan(
+                        url: url,
+                        resumingFrom: customTitleScanStates[url.path]
+                    )
+                }
+                titleWasScanned = true
+            } catch {
+                logger.error(
+                    "Custom-title scan failed for \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)"
                 )
             }
-            customTitleScanStates[url.path] = scanState
-        } catch {
-            scanSucceeded = false
-            scanState = customTitleScanStates[url.path] ?? CustomTitleScanState()
-            logger.error(
-                "Custom-title scan failed for \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)"
-            )
         }
         guard let summary = try await Self.summarize(
             url: url,
             modifiedAt: modifiedAt,
-            deepScannedCustomTitle: scanState.latestCustomTitle
+            deepScannedCustomTitle: customTitleScanStates[url.path]?.latestCustomTitle
         ) else {
             return nil
         }
-        if scanSucceeded {
-            sessionSummaryCache[url.path] = CachedSessionSummary(
-                modifiedAt: modifiedAt,
-                summary: summary
-            )
-        }
+        sessionSummaryCache[url.path] = CachedSessionSummary(
+            modifiedAt: modifiedAt,
+            titleWasScanned: titleWasScanned,
+            summary: summary
+        )
         return summary
     }
 
@@ -514,6 +523,8 @@ actor ClaudeStorageService {
 
 private struct CachedSessionSummary {
     let modifiedAt: Date
+    // False when the title may be wrong: nobody needed it, or the scan failed.
+    let titleWasScanned: Bool
     let summary: SessionSummary
 }
 

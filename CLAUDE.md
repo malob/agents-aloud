@@ -476,7 +476,10 @@ Sources/
   [SessionSummary.swift](Sources/Models/SessionSummary.swift)
 
 - **Sidebar custom titles need a whole-file scan; the summarize
-  window alone is not enough.** The head+tail summarize (20 lines +
+  window alone is not enough.** The scan runs only for sessions the registry has
+  no name for: a registry name always wins, so the result would be thrown
+  away. (Skipping it took a launch with 14 running sessions from 0.6 s and
+  580 MB of memory to 0.15 s and 29 MB, 2027-01.) The head+tail summarize (20 lines +
   32 KB) leaned on Claude re-affirming `custom-title` roughly once
   per assistant turn, which keeps the newest record near EOF — true
   for in-session renames (surveyed 2026-08: every other renamed
