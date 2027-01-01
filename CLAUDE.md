@@ -247,21 +247,28 @@ Sources/
   off) + undo toast.** Newcomer = a session with no
   `lastSeenModifiedAtBySession` entry, captured BEFORE the seen-state
   baseline loop in `refreshSessions`; the first successful refresh
-  after launch baselines instead of enabling. Auto-enable deliberately
-  does NOT seed the known-assistant set: the first successful
-  transcript load seeds it silently (`previousIDs == nil`), so a
-  `--resume`d session never replays history, while a brand-new session
-  seeds empty from the prompt-only load and still speaks the first
-  reply. Because the JSONL usually doesn't exist yet at enable time
-  (registry entry lands at process launch, transcript at first
-  prompt), live-read watchers self-heal: terminal ENOENT drops the
+  after launch baselines instead of enabling. Auto-enable seeds the
+  known-assistant set empty and the frontier at the start of the previous
+  refresh, which didn't see the session: what it has said since is spoken,
+  and history brought along by a resume or fork is older and stays quiet.
+  Letting the first load seed it instead swallowed replies that were already
+  written, which is normal for Codex because it is only polled. Because the
+  JSONL usually doesn't exist yet at enable time (registry entry lands at
+  process launch, transcript at first prompt), live-read watchers self-heal: terminal ENOENT drops the
   watcher from the pool and `reconcileLiveReadWatchers` — called on
   EVERY refreshSessions pass, not just the selected branch — re-arms
-  it on the 5 s cadence. A quick first reply can land inside that gap, so a
-  session with no transcript at enable time is seeded empty right then, with
-  its frontier at session start. Without that re-arm the watcher died once
+  it on the 5 s cadence. Without that re-arm the watcher died once
   and the auto-enabled session never spoke (caught in live
-  verification, 2026-07-03).
+  verification, 2026-07-03). Any other watcher failure is handled the same way.
+  See: [AppModel.swift](Sources/Stores/AppModel.swift)
+
+- **Live Speak's setting outlives a session leaving the sidebar.** Codex
+  conversations leave after an idle hour and Claude sessions when they quit,
+  and both come back. The choice, known messages and frontier are kept until
+  the app quits. Purging them turned Live Speak off over lunch without a word.
+  A session the user turned off is never auto-enabled again; otherwise a
+  Claude session that is started again counts as new, and a returning Codex
+  conversation doesn't.
   See: [AppModel.swift](Sources/Stores/AppModel.swift)
 
 - **The Live Speak toast is a non-activating NSPanel whose screen is
@@ -695,6 +702,21 @@ Sources/
   - Only WAV on macOS 27 was checked. If a future `say` stops writing
     progressively, long messages will start late and the log will show it.
   See: [SystemVoiceRenderer.swift](Sources/Services/SystemVoiceRenderer.swift)
+
+- **Transcripts never load images.** Textual downloads them as soon as a
+  message is on screen, and an address can carry whatever was in the
+  conversation to the site it points at. They show as their description.
+  See: [TranscriptMarkdownView.swift](Sources/Views/TranscriptMarkdownView.swift)
+
+- **Only playing finishes a message.** News of the end can arrive after the
+  user has paused or jumped back, and acting on it started the next message.
+  `StreamingAudioPlayer.finishIfAtEnd` is the one way to finish naturally.
+  The Settings voice preview has its own player for the same reason: it must
+  not cost the message in progress its place.
+
+- **A playback error shows for five seconds, even once the next message has
+  started.** The next one usually starts at once, so clearing the error then
+  would hide it before it could be read.
 
 - **Back and forward move within a message; Next moves between messages.**
   The length is `AppModel.jumpSeconds` (5 by default) and counts listening
