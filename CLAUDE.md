@@ -46,7 +46,8 @@ Sources/
 │   ├── ChildProcessSupport       shared SIGPIPE / kill / pipe-draining rules for say, claude, codex; OrphanGuard
 │   └── NowPlayingCoordinator     MPNowPlayingInfoCenter + media-key bridge
 ├── Stores/
-│   └── AppModel          @MainActor @Observable; top-level coordinator
+│   ├── AppModel          @MainActor @Observable; top-level coordinator
+│   └── TranscriptReadScheduler  when a changed transcript is read again
 ├── Views/                SwiftUI; one file per screen + SourceBrandIcon helper
 └── Support/              KeychainStorage, PerfLog, TranscriptTailReader, BackwardLineReader, small extensions
 ```
@@ -314,6 +315,16 @@ Sources/
   records). Asking for the path already being watched does nothing, so the
   5 s poll doesn't trigger reloads.
   See: [TranscriptFileWatcher.swift](Sources/Services/TranscriptFileWatcher.swift)
+
+- **A changed transcript is read at once, then rests.** Every read goes through
+  `TranscriptReadScheduler`: one at a time per session, never cancelled, and
+  changes during a read or the 100 ms after it share one more. The fixed 150 ms
+  wait it replaced came before every reply, and each write started it over, so a
+  file written to without a pause was never read at all. Reading mid-write is
+  safe because both loaders stop at the last complete line: reads placed at
+  every byte of a Claude and a Codex transcript lost, repeated or misread
+  nothing (2027-01-01). From write to speech queue: 153 ms before, 2 ms after.
+  See: [TranscriptReadScheduler.swift](Sources/Stores/TranscriptReadScheduler.swift)
 
 - **The Live Speak toast is a non-activating NSPanel whose screen is
   chosen by MOUSE LOCATION, not `NSScreen.main`.** Hard requirements:

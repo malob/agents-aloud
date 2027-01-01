@@ -132,8 +132,6 @@ final class AppModel {
             } else {
                 newMessagesMarkerDate = nil
             }
-            selectionRefreshTask?.cancel()
-            selectedTranscriptRefreshTask?.cancel()
             // Playback continues across session navigation. The queue
             // is cross-session by design: items enqueued from session
             // A's context stay in flight even when the user navigates
@@ -156,13 +154,7 @@ final class AppModel {
             PerfLog.mark("AppModel.selectedSessionID setLoading cached=\(cached.count)")
             transcriptState = .loading(sessionID: id, messages: cached)
 
-            selectionRefreshTask = Task { [weak self] in
-                guard let self else {
-                    return
-                }
-
-                await refreshTranscript(for: id, showLoadingState: true)
-            }
+            transcriptReads.transcriptChanged(id)
         }
     }
     var transcriptState: TranscriptState = .none
@@ -480,9 +472,7 @@ final class AppModel {
             // lands, and whatever it found would otherwise wait for the
             // file's next change.
             for id in liveReadSessionIDs.union([selectedSessionID].compactMap(\.self)) {
-                Task { [weak self] in
-                    await self?.refreshTranscript(for: id, showLoadingState: false)
-                }
+                transcriptReads.transcriptChanged(id)
             }
         }
     }
@@ -509,8 +499,10 @@ final class AppModel {
     let speechController: SpeechController
 
     @ObservationIgnored private var sessionRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var selectionRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var selectedTranscriptRefreshTask: Task<Void, Never>?
+    // Every read of a transcript goes through this, whatever asks for it.
+    @ObservationIgnored private lazy var transcriptReads = TranscriptReadScheduler { [weak self] in
+        await self?.refreshTranscript(for: $0)
+    }
     @ObservationIgnored private let selectedTranscriptWatcher: any TranscriptFileWatching
     // One file watcher per Live Speak session that ISN'T the currently
     // selected one — Live Speak can stay on sessions A and B while the
@@ -521,12 +513,6 @@ final class AppModel {
     // inject fakes.
     @ObservationIgnored private let liveReadWatcherFactory: () -> any TranscriptFileWatching
     @ObservationIgnored private var liveReadWatchers: [SessionSummary.ID: any TranscriptFileWatching] = [:]
-    // Per-session debounce tasks for live-read refreshes. Keyed by
-    // session so two chatty live sessions emitting within the debounce
-    // window can't cancel each other's pending refresh (a single shared
-    // task would drop one session's new message until its file next
-    // changed).
-    @ObservationIgnored private var liveReadRefreshTasks: [SessionSummary.ID: Task<Void, Never>] = [:]
     @ObservationIgnored private var transcriptMessagesBySession: [SessionSummary.ID: [TranscriptMessage]] = [:]
     // Owned strong so it lives for the app's lifetime. Holds a weak
     // back-reference to AppModel and observes speech-controller
@@ -856,9 +842,6 @@ final class AppModel {
 
     deinit {
         sessionRefreshTask?.cancel()
-        selectionRefreshTask?.cancel()
-        selectedTranscriptRefreshTask?.cancel()
-        liveReadRefreshTasks.values.forEach { $0.cancel() }
         elevenLabsVoiceRefreshTask?.cancel()
         registryRefreshTask?.cancel()
     }
@@ -1303,10 +1286,7 @@ final class AppModel {
     // scheduled just before `setLiveReadEnabled` would advance the
     // known-assistant set past messages that should have been
     // auto-enqueued, silently swallowing the first Live Speak message.
-    private func refreshTranscript(
-        for sessionID: SessionSummary.ID,
-        showLoadingState: Bool = false
-    ) async {
+    private func refreshTranscript(for sessionID: SessionSummary.ID) async {
         let start = CFAbsoluteTimeGetCurrent()
         PerfLog.mark("AppModel.refreshTranscript start session=\(sessionID)")
         defer {
@@ -1316,12 +1296,6 @@ final class AppModel {
 
         guard let session = sessions.first(where: { $0.id == sessionID }) else {
             return
-        }
-
-        let existingMessages = transcriptState.messages(for: sessionID)
-
-        if showLoadingState, selectedSessionID == sessionID {
-            transcriptState = .loading(sessionID: sessionID, messages: existingMessages)
         }
 
         do {
@@ -1346,7 +1320,10 @@ final class AppModel {
             PerfLog.mark("AppModel.refreshTranscript loaded count=\(loadedTranscript.count)")
             // The setting's didSet has already started a load that replaces
             // one made for its old value.
-            guard !Task.isCancelled, filterToFinalOnly == showOnlyFinalAssistantMessages else {
+            guard filterToFinalOnly == showOnlyFinalAssistantMessages else { return }
+            // It may have left the sidebar in the meantime, and been forgotten.
+            // Live Speak still wants its last words.
+            guard sessions.contains(where: { $0.id == sessionID }) || liveReadSessionIDs.contains(sessionID) else {
                 return
             }
 
@@ -1436,6 +1413,7 @@ final class AppModel {
             return
         } catch {
             if selectedSessionID == sessionID {
+                let existingMessages = transcriptState.messages(for: sessionID)
                 // A live session can be selected before its JSONL exists
                 // (started, no message sent yet). With nothing to
                 // preserve and no file on disk, that's an empty session,
@@ -1475,7 +1453,7 @@ final class AppModel {
                     return
                 }
 
-                self.scheduleSelectedTranscriptRefresh(for: sessionID)
+                self.transcriptReads.transcriptChanged(sessionID)
             },
             onFailure: { [weak self] error in
                 guard let self, self.selectedSessionID == sessionID else {
@@ -1526,8 +1504,6 @@ final class AppModel {
         for sessionID in obsolete {
             liveReadWatchers[sessionID]?.stop()
             liveReadWatchers.removeValue(forKey: sessionID)
-            liveReadRefreshTasks[sessionID]?.cancel()
-            liveReadRefreshTasks.removeValue(forKey: sessionID)
         }
 
         // Stand up watchers for newly-desired sessions.
@@ -1541,7 +1517,7 @@ final class AppModel {
                 fileURL: transcriptURL,
                 onChange: { [weak self] in
                     guard let self, self.liveReadSessionIDs.contains(sessionID) else { return }
-                    self.scheduleLiveReadTranscriptRefresh(for: sessionID)
+                    self.transcriptReads.transcriptChanged(sessionID)
                 },
                 onFailure: { [weak self] error in
                     guard let self else { return }
@@ -1554,7 +1530,6 @@ final class AppModel {
                     // with the first prompt: the watcher's own retries only
                     // cover a file being replaced.
                     if case let .openFailed(_, errorNumber) = error, errorNumber == ENOENT {
-                        self.liveReadRefreshTasks.removeValue(forKey: sessionID)?.cancel()
                         self.logger.debug(
                             "Transcript not present yet for \(transcriptURL.path, privacy: .public); live-read watcher re-arms on next refresh"
                         )
@@ -1568,40 +1543,7 @@ final class AppModel {
             // Catch up any messages that arrived between a previous
             // watcher stopping and this one starting. Idempotent —
             // knownAssistantMessageIDsBySession filters already-seen IDs.
-            scheduleLiveReadTranscriptRefresh(for: sessionID)
-        }
-    }
-
-    private func scheduleLiveReadTranscriptRefresh(for sessionID: SessionSummary.ID) {
-        liveReadRefreshTasks[sessionID]?.cancel()
-        liveReadRefreshTasks[sessionID] = Task { [weak self] in
-            guard let self else { return }
-            // Same 150ms debounce as the selected-transcript path —
-            // coalesce bursty appends from streaming assistant output.
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            await refreshTranscript(for: sessionID)
-        }
-    }
-
-    private func scheduleSelectedTranscriptRefresh(for sessionID: SessionSummary.ID) {
-        selectedTranscriptRefreshTask?.cancel()
-        selectedTranscriptRefreshTask = Task { [weak self] in
-            guard let self else {
-                return
-            }
-
-            // Debounce rapid file-system events while Claude is still
-            // appending to the transcript. 150ms balances responsiveness
-            // for users watching live-read against the coalescing of
-            // bursts of appends during streaming assistant output
-            // (otherwise every token write would trigger a full parse).
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else {
-                return
-            }
-
-            await refreshTranscript(for: sessionID)
+            transcriptReads.transcriptChanged(sessionID)
         }
     }
 
