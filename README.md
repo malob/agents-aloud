@@ -3,7 +3,6 @@
 **Listen to your agents instead of reading them.** A macOS app that reads your
 Claude Code and Codex sessions aloud.
 
-<!-- Drop a screenshot at docs/screenshot.png before publishing. -->
 ![Agents Aloud — a sidebar of agent sessions, one being read aloud](docs/screenshot.png)
 
 ## Why
@@ -63,13 +62,19 @@ every message off the screen.
 
 ## Requirements
 
-- macOS 26 (Tahoe) or later.
-- Xcode 26+ to build (provides the Swift 6 toolchain, the macOS 26 SDK, and
-  `actool`).
+An Apple silicon Mac with macOS 26 (Tahoe) or later. To build it yourself you
+also need Xcode 26+ (the Swift 6 toolchain, the macOS 26 SDK, and `actool`).
 
 Keep Claude Code, Codex, and Agents Aloud up to date. Agents Aloud targets the
 latest versions of the source apps and their local storage formats; older
 versions are not supported. It never modifies or migrates their session data.
+
+## Install
+
+Download the latest `AgentsAloud-<version>.zip` from the
+[Releases](https://github.com/malob/agents-aloud/releases/latest) page, unzip
+it, and move **AgentsAloud.app** into your Applications folder. It is signed and
+notarized by Apple, so it opens like any other app.
 
 ## Build & run
 
