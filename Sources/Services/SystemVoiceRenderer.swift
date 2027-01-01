@@ -195,7 +195,7 @@ private final class SayProcess: @unchecked Sendable {
         process.standardInput = input
         process.standardError = errors
         do {
-            try process.run()
+            try ChildProcess.launch(process)
         } catch {
             errorOutput.stop()
             throw error
