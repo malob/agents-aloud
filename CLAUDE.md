@@ -39,6 +39,7 @@ Sources/
 │   ├── MessageRewriter           splits long messages, checks each rewritten part, falls back to SpokenText
 │   ├── SpokenText                drops symbols, addresses and code names without a model
 │   ├── ClaudeCLISpeechProcessor  optional rewriter via `claude --print`
+│   ├── ClaudeSignInSettings      the only part of the user's Claude settings a rewrite gets
 │   ├── CodexCLISpeechProcessor   active Codex rewriter via per-message `codex exec --json`
 │   ├── CommandSearchPath         finds claude / codex, and their PATH, when opened from Finder
 │   ├── RewriterCLI               what both rewriters share, such as the time limit
@@ -195,9 +196,14 @@ Sources/
   shell for its PATH once, in the background. What it sends the shell has to stay
   free of zsh or bash syntax: it may be fish.
 
-- **Claude rewrites launch with `--safe-mode`.** It keeps the user's CLAUDE.md,
-  hooks and plugins out of the prompt and is the leanest mode that still uses
-  their subscription; `--bare` needs an API key.
+- **Claude rewrites launch with `--safe-mode` and no settings.** Safe mode keeps
+  the user's CLAUDE.md, hooks and plugins out of the prompt and is the leanest
+  mode that still uses their subscription; `--bare` needs an API key. It still
+  looks into their `additionalDirectories`, and macOS blames the app: someone
+  with one in Documents was asked to let Agents Aloud in there. So their settings
+  are left out too, except what decides how to sign in (`ClaudeSignInSettings`).
+  To see whether a CLI touches a folder, run it under a `sandbox-exec` profile
+  with `(deny file-read* (with send-signal SIGKILL) (subpath "…"))`.
 
 - **A failed load is not an empty list.** Sidebar refreshes run one at a time
   and are never cancelled once started; a source that throws keeps its last

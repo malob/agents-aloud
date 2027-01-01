@@ -197,6 +197,38 @@ struct ClaudeCLISpeechProcessorTests {
         }
     }
 
+    // Claude Code looks into `additionalDirectories` when it starts. One in
+    // Documents made macOS ask people to let this app in there.
+    @Test
+    func onlySignInIsTakenFromTheUsersSettings() async throws {
+        let body = #"""
+        cat > /dev/null; printf '%s\n' "$@" > "$0.arguments"
+        echo '{"type":"result","is_error":false,"result":"'"$HTTPS_PROXY $CLAUDE_CODE_MAX_RETRIES $PATH"'"}'
+        """#
+        try await withFakeCLI(body) { scriptURL in
+            let settingsURL = scriptURL.appendingPathExtension("settings"), argumentsURL = scriptURL.appendingPathExtension("arguments")
+            defer { for url in [settingsURL, argumentsURL] { try? FileManager.default.removeItem(at: url) } }
+            try #"""
+            {"apiKeyHelper": "get-key", "permissions": {"additionalDirectories": ["~/Documents/notes"]}, "hooks": {"Stop": []},
+             "env": {"HTTPS_PROXY": "http://proxy:1", "CLAUDE_CODE_MAX_RETRIES": "9", "PATH": "/nowhere", "ANTHROPIC_API_KEY": "secret"}}
+            """#.write(to: settingsURL, atomically: true, encoding: .utf8)
+
+            let output = await ClaudeCLISpeechProcessor(settingsURL: settingsURL, binaryLocator: { scriptURL }).process(text: "source")
+            #expect(output.hasPrefix("http://proxy:1 1 /"))
+            #expect(!output.contains("/nowhere"))
+
+            let arguments = try String(contentsOf: argumentsURL, encoding: .utf8)
+            #expect(arguments.contains("--setting-sources\n\n"))
+            #expect(arguments.contains("--settings\n{\"apiKeyHelper\":\"get-key\"}\n"))
+            #expect(!arguments.contains("Documents"))
+            #expect(!arguments.contains("secret"))
+
+            try FileManager.default.removeItem(at: settingsURL)
+            _ = await ClaudeCLISpeechProcessor(settingsURL: settingsURL, binaryLocator: { scriptURL }).process(text: "source")
+            #expect(try !String(contentsOf: argumentsURL, encoding: .utf8).contains("--settings\n"))
+        }
+    }
+
     @Test
     func aFailingServiceIsRetriedOnlyOnce() async throws {
         try await withFakeCLI("cat > /dev/null; echo '{\"type\":\"result\",\"is_error\":false,\"result\":\"retries='$CLAUDE_CODE_MAX_RETRIES'\"}'") { scriptURL in

@@ -16,6 +16,7 @@ import Synchronization
 //       --model sonnet \
 //       --no-session-persistence \
 //       --safe-mode \
+//       --setting-sources "" \
 //       --tools "" \
 //       --disable-slash-commands \
 //       --strict-mcp-config \
@@ -36,8 +37,8 @@ import Synchronization
 //   applied to the text, and ran their hooks. It more than halves the
 //   fixed input (1,682 to 707 tokens on one setup, CLI 2.1.358) and is the
 //   leanest mode that still signs in with a Claude subscription: `--bare`
-//   accepts only an API key. `--setting-sources ""` is as lean but would
-//   also skip settings that configure sign-in.
+//   accepts only an API key.
+// - `--setting-sources ""`: see ClaudeSignInSettings
 // - `--tools ""`: no built-in tools (saves init time)
 // - `--disable-slash-commands`: no skills scan
 // - `--strict-mcp-config` (without any `--mcp-config`): no MCP servers
@@ -69,6 +70,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
     // nil omits the flag, which the CLI treats as `max`: very slow.
     private let effort: String?
     private let timeLimit: TimeInterval?
+    private let settingsURL: URL
     private let searchPath: CommandSearchPath
     private let binaryLocator: (@Sendable () -> URL?)?
 
@@ -78,6 +80,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         effort: String? = ClaudeCLIModel.defaultValue.recommendedEffort.cliArgument,
         // nil = as long as the message's length calls for. Tests pass a short one.
         timeLimit: TimeInterval? = nil,
+        settingsURL: URL = ClaudeSignInSettings.userFile,
         searchPath: CommandSearchPath = .shared,
         // Tests hand over a stand-in directly.
         binaryLocator: (@Sendable () -> URL?)? = nil
@@ -86,6 +89,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         self.model = model
         self.effort = effort
         self.timeLimit = timeLimit
+        self.settingsURL = settingsURL
         self.searchPath = searchPath
         self.binaryLocator = binaryLocator
         if binaryLocator == nil { searchPath.prepare() }
@@ -152,11 +156,12 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
 
         return await withTaskCancellationHandler {
             await ChildProcess.onWaitingThread {
-                [model, instructions, effort] in
+                [model, instructions, effort, settingsURL] in
                 Self.runSubprocessBody(
                     processBox: processBox,
                     binaryURL: binaryURL,
                     environment: environment,
+                    signIn: ClaudeSignInSettings(contentsOf: settingsURL),
                     input: input,
                     model: model,
                     instructions: instructions,
@@ -177,6 +182,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         processBox: RewriterCLI.ProcessBox,
         binaryURL: URL,
         environment: [String: String],
+        signIn: ClaudeSignInSettings,
         input: String,
         model: String,
         instructions: String,
@@ -198,6 +204,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             "--model", model,
             "--no-session-persistence",
             "--safe-mode",
+            "--setting-sources", "",
             "--tools", "",
             "--disable-slash-commands",
             "--strict-mcp-config",
@@ -207,10 +214,14 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
         if let effort {
             arguments.append(contentsOf: ["--effort", effort])
         }
+        if let settings = signIn.json {
+            arguments.append(contentsOf: ["--settings", settings])
+        }
         process.arguments = arguments
         process.currentDirectoryURL = URL(fileURLWithPath: NSTemporaryDirectory())
 
-        var env = environment
+        // As when it reads them itself, they win over what the shell has set.
+        var env = environment.merging(signIn.environment) { $1 }
         env["TTS_SUBPROCESS"] = "1"
         env["CLAUDECODE"] = ""  // explicit empty, not unset — CLI checks presence + value
         // By default it retries for minutes when the service is down or there is
