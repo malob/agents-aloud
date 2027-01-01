@@ -127,7 +127,7 @@ struct CommandSearchPathTests {
         echo '{"type":"item.completed","item":{"type":"agent_message","text":"Codex rewrite."}}'
         echo '{"type":"turn.completed"}'
         """)
-        try sandbox.script("tools/claude", "#!/usr/bin/env fakenode\ncat > /dev/null\necho '{\"is_error\":false,\"result\":\"Claude rewrite.\"}'\n")
+        try sandbox.script("tools/claude", "#!/usr/bin/env fakenode\ncat > /dev/null\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"Claude rewrite.\"}'\n")
         let searchPath = sandbox.searchPath(
             try sandbox.shell("PATH=\"$PATH:\(sandbox.root.path)/tools\"; export PATH")
         )

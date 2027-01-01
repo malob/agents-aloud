@@ -50,10 +50,12 @@ rewrites up to four parts at once. In seconds:
 | 8,100 characters | 14.8 | 5.1 | 25 | 8.9 |
 | 13,800 characters | 27.9 | 11.0 | not run | 18.5 |
 
-A model can drop a whole part without a sign of it (Haiku did, once). Over 791
-good rewrites the length stayed between 0.64 and 1.67 times the original, and
-that one came to 0.27, so a part that ends up outside roughly half to twice its
-length isn't used. Whatever isn't rewritten goes through `SpokenText`, which
+A model can drop a whole part without a sign of it (Haiku did, once). Counting
+only letters and digits, 534 good rewrites came to between 0.99 and 2.25 times
+the original, and one with a dropped section to 0.38. So a part below 0.7 or
+well above 2 isn't used. Code doesn't count as left out, since describing it in
+a few words is right. With instructions of the user's own there is no such check, since they may
+ask for a summary. Whatever isn't rewritten goes through `SpokenText`, which
 drops symbols and addresses without a model. So does everything when the
 rewriter is off.
 
@@ -124,10 +126,6 @@ rewriter is off.
 
     The short row is four calls from the model comparison above; the others are
     one call each, on 2026-12-31. Efforts above medium keep a full minute.
-
-The 8,000-character bypass is unchanged. The production
-`SpeechTextProcessor` contract still returns only a string; see the failure-UI
-limitation below.
 
 ## What is experimental
 

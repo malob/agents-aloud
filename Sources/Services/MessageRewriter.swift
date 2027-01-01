@@ -19,6 +19,8 @@ struct MessageRewriter: SpeechTextProcessor {
 
     // nil: only tidy.
     let rewriter: (any SpeechTextProcessor)?
+    // Off for instructions of the user's own, which may ask for a summary.
+    var checksLength = true
 
     func process(text: String) async -> String {
         await rewrite(text: text).text
@@ -30,34 +32,37 @@ struct MessageRewriter: SpeechTextProcessor {
         }
         let parts = Self.parts(of: text)
         var rewrites = [SpeechRewrite?](repeating: nil, count: parts.count)
+        var failures: [String] = []
         await withTaskGroup(of: (Int, SpeechRewrite).self) { group in
             var waiting = parts.enumerated().makeIterator()
             func startNext() {
-                guard let (index, part) = waiting.next() else { return }
-                group.addTask { (index, await Self.rewrite(part, with: rewriter)) }
+                // One can be bad luck. Two mean the rest would fail as well, and
+                // each could keep the listener waiting for its full time.
+                guard failures.count < 2, let (index, part) = waiting.next() else { return }
+                group.addTask { (index, await rewritePart(part, with: rewriter)) }
             }
             for _ in 0..<Self.partsAtOnce { startNext() }
             for await (index, rewrite) in group {
                 rewrites[index] = rewrite
+                if let failure = rewrite.failure { failures.append(failure) }
                 startNext()
             }
         }
-        let finished = rewrites.compactMap(\.self)
         return SpeechRewrite(
-            text: finished.map(\.text).joined(separator: "\n\n"),
-            failure: finished.lazy.compactMap(\.failure).first
+            text: zip(parts, rewrites).map { part, rewrite in rewrite?.text ?? Self.tidied(part) }.joined(separator: "\n\n"),
+            failure: failures.first
         )
     }
 
-    private static func rewrite(_ part: String, with rewriter: any SpeechTextProcessor) async -> SpeechRewrite {
+    private func rewritePart(_ part: String, with rewriter: any SpeechTextProcessor) async -> SpeechRewrite {
         let rewrite = await rewriter.rewrite(text: SpeechRewriterInstructions.markedOff(part))
         if let failure = rewrite.failure {
-            return SpeechRewrite(text: tidied(part), failure: failure)
+            return SpeechRewrite(text: Self.tidied(part), failure: failure)
         }
         let spoken = SpokenText.tidied(rewrite.text)
-        guard isPlausible(spoken, for: part) else {
-            logger.error("Rewrite not used: \(part.count, privacy: .public) characters became \(spoken.count, privacy: .public)")
-            return SpeechRewrite(text: tidied(part))
+        guard !checksLength || Self.isPlausible(spoken, for: part) else {
+            Self.logger.error("Rewrite not used: \(part.count, privacy: .public) characters became \(spoken.count, privacy: .public)")
+            return SpeechRewrite(text: Self.tidied(part))
         }
         return SpeechRewrite(text: spoken)
     }
@@ -68,15 +73,21 @@ struct MessageRewriter: SpeechTextProcessor {
         SpokenText.fromMarkdown(text).trimmedNonEmpty ?? text
     }
 
-    // Over 791 good rewrites by nine models, the length stayed between 0.64 and
-    // 1.67 times the original. A dropped section came to 0.27.
+    // Over 534 good rewrites by nine models, letters and digits came to between
+    // 0.99 and 2.25 times the original. One with a dropped section had 0.38.
     static func isPlausible(_ rewrite: String, for source: String) -> Bool {
-        // Links and symbols come out of both, or a message that is mostly an
-        // address would look like it had lost something.
-        let expected = SpokenText.tidied(source).count
-        let leftSomethingOut = expected > 200 && rewrite.count < expected / 2
-        let addedSomething = rewrite.count > expected * 2 + 200
+        let spoken = wordLength(rewrite)
+        // Code can be described in a few words, and rightly so.
+        let prose = lines(of: source).filter { !$0.isInCode }.map(\.line).joined(separator: "\n")
+        let leftSomethingOut = wordLength(prose) > 200 && spoken * 10 < wordLength(prose) * 7
+        let addedSomething = spoken > wordLength(source) * 2 + 200
         return !leftSomethingOut && !addedSomething
+    }
+
+    // Letters and digits only. Table rules, padding, box drawings and addresses
+    // take up space in the source and have nothing to do with what is said.
+    private static func wordLength(_ text: String) -> Int {
+        SpokenText.tidied(text).count { $0.isLetter || $0.isNumber }
     }
 
     // MARK: - Parts
@@ -105,19 +116,29 @@ struct MessageRewriter: SpeechTextProcessor {
 
     private static func blocks(of text: String) -> [String] {
         var blocks: [String] = []
-        var lines: [Substring] = []
-        var isInCode = false
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.trimmingPrefix(while: \.isWhitespace).hasPrefix("```") { isInCode.toggle() }
+        var block: [Substring] = []
+        for (line, isInCode) in lines(of: text) {
             if !isInCode, line.allSatisfy(\.isWhitespace) {
-                if !lines.isEmpty { blocks.append(lines.joined(separator: "\n")) }
-                lines = []
+                if !block.isEmpty { blocks.append(block.joined(separator: "\n")) }
+                block = []
             } else {
-                lines.append(line)
+                block.append(line)
             }
         }
-        if !lines.isEmpty { blocks.append(lines.joined(separator: "\n")) }
+        if !block.isEmpty { blocks.append(block.joined(separator: "\n")) }
         return blocks
+    }
+
+    // The fences count as code.
+    private static func lines(of text: String) -> [(line: Substring, isInCode: Bool)] {
+        var isInCode = false
+        return text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            let content = line.trimmingPrefix(while: \.isWhitespace)
+            // ```like this``` is code within a line.
+            guard content.hasPrefix("```"), !content.dropFirst(3).contains("```") else { return (line, isInCode) }
+            isInCode.toggle()
+            return (line, true)
+        }
     }
 
     private static func continues(_ block: String) -> Bool {

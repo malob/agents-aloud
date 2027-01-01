@@ -406,7 +406,9 @@ private struct RewriterInstructionsEditor: View {
                     model.rewriterInstructions = text
                     dismiss()
                 }
-                .keyboardShortcut(.defaultAction)
+                // Return alone belongs to the text.
+                .keyboardShortcut(.return, modifiers: .command)
+                .buttonStyle(.borderedProminent)
                 .disabled(text.trimmedNonEmpty == nil)
             }
         }

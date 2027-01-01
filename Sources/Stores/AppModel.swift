@@ -762,7 +762,7 @@ final class AppModel {
                 useFastTier: codexCLIFastModeEnabled
             )
         }
-        speechTextProcessor = MessageRewriter(rewriter: rewriter)
+        speechTextProcessor = MessageRewriter(rewriter: rewriter, checksLength: customRewriterInstructions == nil)
         // Forward the selection into SpeechController so its rewriter
         // pipeline uses the right backend for subsequent inserts.
         speechController.setSpeechTextProcessor(speechTextProcessor)

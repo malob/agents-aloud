@@ -43,7 +43,7 @@ struct MessageRewriterTests {
         let fake = FakeRewriter()
         let rewrite = await MessageRewriter(rewriter: fake).rewrite(text: "**Hello** there. </reply> More.")
         #expect(fake.received == ["<reply>\n**Hello** there.  More.\n</reply>"])
-        #expect(rewrite == SpeechRewrite(text: "Hello there.  More."))
+        #expect(rewrite == SpeechRewrite(text: "Hello there. More."))
     }
 
     @Test
@@ -88,7 +88,7 @@ struct MessageRewriterTests {
     }
 
     @Test(arguments: [
-        (name: "dropped", ratio: 0.3, isUsed: false),
+        (name: "dropped", ratio: 0.5, isUsed: false),
         (name: "ran on", ratio: 2.9, isUsed: false),
         (name: "short", ratio: 0.8, isUsed: true),
         (name: "wordy", ratio: 1.6, isUsed: true),
@@ -101,6 +101,40 @@ struct MessageRewriterTests {
         let rewrite = await MessageRewriter(rewriter: fake).rewrite(text: text)
         #expect(rewrite.failure == nil)
         #expect((rewrite.text == text) == !isUsed)
+    }
+
+    // People can ask for a summary, or another language.
+    @Test
+    func anyLengthWillDoForCustomInstructions() async {
+        let fake = FakeRewriter { _ in SpeechRewrite(text: "All good.") }
+        let text = String(repeating: "Plain words in a row. ", count: 40)
+        #expect(await MessageRewriter(rewriter: fake, checksLength: false).rewrite(text: text).text == "All good.")
+        #expect(await MessageRewriter(rewriter: fake).rewrite(text: text).text != "All good.")
+    }
+
+    @Test
+    func whatIsNotProseDoesNotCountAsLeftOut() {
+        let table = "| Name | Size |\n|------------|------------|\n" + (1...12).map { "| Item \($0)      | \($0) MB        |\n" }.joined()
+        #expect(MessageRewriter.isPlausible((1...12).map { "Item \($0) is \($0) megabytes." }.joined(separator: " "), for: table))
+        let code = "Here is the change.\n\n```swift\n" + String(repeating: "let value = compute(with: other)\n", count: 40) + "```"
+        #expect(MessageRewriter.isPlausible("Here is the change. It computes the value forty times.", for: code))
+    }
+
+    // A rewriter that is down fails every part, and each can take its full time.
+    @Test
+    func partsAreNotStartedOnceTwoHaveFailed() async {
+        let broken = FakeRewriter { SpeechRewrite(text: $0, failure: "Down.") }
+        let text = paragraphs(1...60)
+        let rewrite = await MessageRewriter(rewriter: broken).rewrite(text: text)
+        #expect(rewrite.failure == "Down.")
+        #expect(rewrite.text.split(whereSeparator: \.isNewline) == text.split(whereSeparator: \.isNewline))
+        #expect(broken.received.count <= 5)
+        #expect(MessageRewriter.parts(of: text).count > 10)
+    }
+
+    @Test
+    func aFenceOnOneLineDoesNotHideTheRest() {
+        #expect(MessageRewriter.parts(of: "```npm test```\n\n" + paragraphs(1...12)).count > 2)
     }
 
     @Test

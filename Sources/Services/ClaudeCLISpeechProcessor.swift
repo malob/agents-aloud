@@ -19,7 +19,7 @@ import Synchronization
 //       --tools "" \
 //       --disable-slash-commands \
 //       --strict-mcp-config \
-//       --output-format json \
+//       --output-format stream-json --verbose \
 //       --system-prompt '<instructions>'
 //
 // Why each piece:
@@ -41,9 +41,10 @@ import Synchronization
 // - `--tools ""`: no built-in tools (saves init time)
 // - `--disable-slash-commands`: no skills scan
 // - `--strict-mcp-config` (without any `--mcp-config`): no MCP servers
-// - `--output-format json`: says outright whether it worked, and marks where
-//   the answer ends. The CLI takes another third of a second to exit, which
-//   nobody has to wait for.
+// - `--output-format stream-json`: says outright whether it worked, and marks
+//   where the answer ends. The CLI takes another third of a second to exit,
+//   which nobody has to wait for. Plain `json` changes shape when the user has
+//   Claude Code's verbose setting on; this format requires it, so it doesn't.
 //
 // What we deliberately DON'T pass, and why:
 // - `--session-id <UUID>` with a fixed UUID: tested, fails. Claude
@@ -200,7 +201,7 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             "--tools", "",
             "--disable-slash-commands",
             "--strict-mcp-config",
-            "--output-format", "json",
+            "--output-format", "stream-json", "--verbose",
             "--system-prompt", instructions,
         ]
         if let effort {
@@ -274,17 +275,19 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) {
                 ChildProcess.terminateThenKill(process)
             }
-            if answer.isError {
+            if answer.isError == true {
                 // "Not logged in · Please run /login", a usage limit, a refusal.
                 return failed(.service, reason(answer.result) ?? "Claude couldn’t do it.")
             }
             return answer.result?.trimmedNonEmpty.map { .success($0) } ?? failed(.output, "Claude returned nothing.")
         }
 
+        // Its output has ended. Should it stay all the same, it has to go.
+        if !standardOutput.waitForExit(timeout: .now() + 1) { ChildProcess.terminateThenKill(process) }
         process.waitUntilExit()
         return failed(
             .exit,
-            reason(standardOutput.text) ?? "Claude exited with an error (status \(process.terminationStatus)).",
+            reason(standardOutput.plainText) ?? "Claude exited with an error (status \(process.terminationStatus)).",
             exitStatus: process.terminationStatus
         )
     }
@@ -295,12 +298,14 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
             .map { "Claude says “\($0)”" }
     }
 
-    // What `--output-format json` prints: a single object, once.
+    // The last record of `--output-format stream-json`. Others come before it.
     private struct Answer: Decodable {
-        let isError: Bool
+        let type: String
+        let isError: Bool?
         let result: String?
 
         enum CodingKeys: String, CodingKey {
+            case type
             case isError = "is_error"
             case result
         }
@@ -308,39 +313,62 @@ final class ClaudeCLISpeechProcessor: SpeechTextProcessor {
 
     // Reads until the answer is complete or the CLI is gone.
     private final class ResultReader: Sendable {
+        private struct Received {
+            var line = Data()
+            var plainText = ""
+            var answer: Answer?
+
+            mutating func add(_ chunk: Data) {
+                for byte in chunk {
+                    if byte == UInt8(ascii: "\n") { finishLine() } else { line.append(byte) }
+                }
+            }
+
+            mutating func finishLine() {
+                defer { line = Data() }
+                if let record = try? JSONDecoder().decode(Answer.self, from: line) {
+                    if record.type == "result" { answer = record }
+                } else if line.first != UInt8(ascii: "{") {
+                    plainText += String(decoding: line, as: UTF8.self) + "\n"
+                }
+            }
+        }
+
         private let handle: FileHandle
-        private let received = Mutex((data: Data(), answer: Answer?.none))
+        private let received = Mutex(Received())
         private let ended = DispatchSemaphore(value: 0)
+        private let exited = DispatchSemaphore(value: 0)
 
         init(_ pipe: Pipe) {
             handle = pipe.fileHandleForReading
             handle.readabilityHandler = { [weak self] handle in
                 let chunk = handle.availableData
-                guard let self, !chunk.isEmpty else {
+                guard let self else {
                     handle.readabilityHandler = nil
-                    self?.ended.signal()
                     return
                 }
-                let isComplete = received.withLock { received in
-                    received.data.append(chunk)
-                    guard let last = chunk.last, last == UInt8(ascii: "}") || last == UInt8(ascii: "\n") else { return false }
-                    received.answer = try? JSONDecoder().decode(Answer.self, from: received.data)
+                if chunk.isEmpty { handle.readabilityHandler = nil }
+                let hasAnswer = received.withLock { received in
+                    if chunk.isEmpty { received.finishLine() } else { received.add(chunk) }
                     return received.answer != nil
                 }
-                if isComplete { ended.signal() }
+                if hasAnswer || chunk.isEmpty { ended.signal() }
             }
         }
 
         var answer: Answer? { received.withLock { $0.answer } }
-        var text: String { String(decoding: received.withLock { $0.data }, as: UTF8.self) }
+        // What it said before it got as far as JSON.
+        var plainText: String { received.withLock { $0.plainText } }
 
         // Its last bytes can still be in flight, and a grandchild that inherited
         // the pipe can hold it open long after.
         func childExited() {
+            exited.signal()
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) { self.ended.signal() }
         }
 
         func waitForEnd(timeout: DispatchTime) -> DispatchTimeoutResult { ended.wait(timeout: timeout) }
+        func waitForExit(timeout: DispatchTime) -> Bool { exited.wait(timeout: timeout) == .success }
         func stop() { handle.readabilityHandler = nil }
     }
 }

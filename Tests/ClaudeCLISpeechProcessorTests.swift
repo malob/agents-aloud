@@ -30,7 +30,7 @@ struct ClaudeCLISpeechProcessorTests {
     // Longer than a pipe holds, so this also covers a CLI that reads slowly.
     @Test
     func noMessageIsTooLong() async throws {
-        try await withFakeCLI("sleep 0.2; printf '{\"is_error\":false,\"result\":\"%s\"}' $(wc -c)") { scriptURL in
+        try await withFakeCLI("sleep 0.2; printf '{\"type\":\"result\",\"is_error\":false,\"result\":\"%s\"}' $(wc -c)") { scriptURL in
             let rewrite = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL })
                 .rewrite(text: String(repeating: "x", count: 200_000))
             #expect(rewrite == SpeechRewrite(text: "200000"))
@@ -48,10 +48,36 @@ struct ClaudeCLISpeechProcessorTests {
         }
     }
 
+    // Other records come first, and a long answer arrives in pieces.
+    @Test
+    func theAnswerIsFoundAmongOtherRecords() async throws {
+        let body = #"""
+        cat > /dev/null
+        echo '{"type":"system","subtype":"init"}'
+        printf '{"type":"result","is_error":false,'
+        sleep 0.1
+        echo '"result":"Spoken {like} this."}'
+        """#
+        try await withFakeCLI(body) { scriptURL in
+            let rewrite = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL }).rewrite(text: "source")
+            #expect(rewrite == SpeechRewrite(text: "Spoken {like} this."))
+        }
+    }
+
+    @Test
+    func aCLIThatStopsTalkingButStaysIsStopped() async throws {
+        try await withFakeCLI("cat > /dev/null; exec >/dev/null; exec /bin/sleep 20") { scriptURL in
+            let start = ContinuousClock.now
+            let rewrite = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL }).rewrite(text: "source")
+            #expect(rewrite.failure != nil)
+            #expect(ContinuousClock.now - start < .seconds(5))
+        }
+    }
+
     // The real one takes another third of a second to shut down.
     @Test
     func theAnswerIsUsedBeforeTheCLIExits() async throws {
-        try await withFakeCLI(#"cat > /dev/null; echo '{"is_error":false,"result":" Spoken. "}'; exec /bin/sleep 20"#) { scriptURL in
+        try await withFakeCLI(#"cat > /dev/null; echo '{"type":"result","is_error":false,"result":" Spoken. "}'; exec /bin/sleep 20"#) { scriptURL in
             let start = ContinuousClock.now
             let rewrite = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL }).rewrite(text: "source")
             #expect(rewrite == SpeechRewrite(text: "Spoken."))
@@ -158,7 +184,7 @@ struct ClaudeCLISpeechProcessorTests {
 
     @Test
     func personalConfigurationStaysOutOfRewrites() async throws {
-        try await withFakeCLI("cat > /dev/null; printf '%s\\n' \"$@\" > \"$0.arguments\"; echo '{\"is_error\":false,\"result\":\"ok\"}'") { scriptURL in
+        try await withFakeCLI("cat > /dev/null; printf '%s\\n' \"$@\" > \"$0.arguments\"; echo '{\"type\":\"result\",\"is_error\":false,\"result\":\"ok\"}'") { scriptURL in
             let argumentsURL = scriptURL.appendingPathExtension("arguments")
             defer { try? FileManager.default.removeItem(at: argumentsURL) }
             _ = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL }).process(text: "source")
@@ -173,7 +199,7 @@ struct ClaudeCLISpeechProcessorTests {
 
     @Test
     func aFailingServiceIsRetriedOnlyOnce() async throws {
-        try await withFakeCLI("cat > /dev/null; echo '{\"is_error\":false,\"result\":\"retries='$CLAUDE_CODE_MAX_RETRIES'\"}'") { scriptURL in
+        try await withFakeCLI("cat > /dev/null; echo '{\"type\":\"result\",\"is_error\":false,\"result\":\"retries='$CLAUDE_CODE_MAX_RETRIES'\"}'") { scriptURL in
             let output = await ClaudeCLISpeechProcessor(binaryLocator: { scriptURL }).process(text: "source")
             #expect(output == "retries=1")
         }
@@ -201,7 +227,7 @@ struct ClaudeCLISpeechProcessorTests {
             failure: "Claude says “Can’t reach the API server”"
         ),
         (
-            printed: #"{"is_error":true,"result":"Usage limit reached","usage":{}}"#,
+            printed: #"{"type":"result","is_error":true,"result":"Usage limit reached","usage":{}}"#,
             failure: "Claude says “Usage limit reached”"
         ),
         (printed: "", failure: "Claude exited with an error (status 3)."),
