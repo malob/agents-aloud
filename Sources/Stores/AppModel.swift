@@ -62,10 +62,9 @@ final class AppModel {
     private static let autoLiveSpeakNewSessionsKey = "autoLiveSpeakNewSessions"
     static let defaultKeychainService = "me.malob.agentsaloud"
     static let elevenLabsAPIKeyAccount = "elevenlabs_api_key"
-    // Default rate when the user hasn't picked one. Matches what the
-    // app shipped with when SystemVoice was hardcoded — anyone who
-    // updates from that build keeps the same audible cadence.
-    static let defaultWordsPerMinute = 400
+    // A brisk but ordinary speaking pace. Until 0.1.1 it was 400, which is fast
+    // for anyone who hasn't worked up to it.
+    static let defaultWordsPerMinute = 200
     // Slider bounds. 100 is intelligible-but-deliberate; 500 is `say`'s
     // upper "still understandable" range — past that it's a chipmunk.
     static let minimumWordsPerMinute = 100

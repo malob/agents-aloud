@@ -904,7 +904,8 @@ Sources/
   `--debug`, `--logs`, `--telemetry`, `--verify`.
 - **Release:** `./script/release.sh <version>` builds, signs with a Developer
   ID certificate, has Apple notarize the app and zips it; `--publish` also tags
-  and creates the GitHub release. It needs the certificate and a notary login
+  and creates the GitHub release, with this version's section of `CHANGELOG.md`
+  as its notes. It needs the certificate and a notary login
   saved in the Keychain as `agents-aloud` (setup is at the top of the script).
   The certificate expires on 2028-01-31. If Xcode says only the Account Holder
   can make one, request it on developer.apple.com instead: Xcode 27 shows

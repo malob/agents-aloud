@@ -65,7 +65,14 @@ else
   echo "  signed and not notarized. Other Macs will refuse to open it." >&2
 fi
 
+# This version's section of the changelog, without its heading.
+CHANGES="$(awk -v heading="## $VERSION" '/^## /{found = ($0 == heading); next} found' "$ROOT_DIR/CHANGELOG.md")"
+
 if [[ "$PUBLISH" -eq 1 ]]; then
+  if [[ -z "${CHANGES//[[:space:]]/}" ]]; then
+    echo "CHANGELOG.md has no section \"## $VERSION\"." >&2
+    exit 1
+  fi
   command -v gh >/dev/null || { echo "gh CLI not found." >&2; exit 1; }
   gh auth status >/dev/null 2>&1 || { echo "gh is not authenticated (run: gh auth login)." >&2; exit 1; }
 
@@ -141,7 +148,7 @@ if [[ -n "$IDENTITY" ]]; then
 fi
 echo "Packaged: $ZIP ($(du -h "$ZIP" | cut -f1))"
 
-# Release notes. Quoted heredoc so the backticks stay
+# What every release says, above its changes. Quoted heredoc so the backticks stay
 # literal; no version interpolation needed (the asset is right below).
 NOTES="$(cat <<'NOTES_EOF'
 macOS app that reads your Claude Code and Codex sessions aloud.
@@ -182,6 +189,6 @@ git -C "$ROOT_DIR" push origin "$TAG"
 gh release create "$TAG" "$ZIP" \
   --repo "$REPO_SLUG" \
   --title "Agents Aloud $TAG" \
-  --notes "$NOTES"
+  --notes "$NOTES"$'\n\n## What’s new\n'"$CHANGES"
 
 echo "Published: https://github.com/$REPO_SLUG/releases/tag/$TAG"
