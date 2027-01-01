@@ -2147,6 +2147,165 @@ struct AppModelTests {
         try await waitUntil { spy.suspendedSpeechState == nil }
     }
 
+    // MARK: - Sessions that leave the sidebar and come back
+
+    // One assistant reply, timed relative to now.
+    private func reply(_ id: String, session: String, secondsFromNow: TimeInterval) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let timestamp = formatter.string(from: Date().addingTimeInterval(secondsFromNow))
+        return "{\"type\":\"assistant\",\"uuid\":\"\(id)\",\"timestamp\":\"\(timestamp)\",\"sessionId\":\"\(session)\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"\(id)\"}]}}\n"
+    }
+
+    @MainActor
+    private func url(_ session: String, in fixture: TestAppModelFixture) -> URL {
+        fixture.projectsRoot
+            .appendingPathComponent("demo-project", isDirectory: true)
+            .appendingPathComponent("\(session).jsonl", isDirectory: false)
+    }
+
+    @Test
+    @MainActor
+    func liveSpeakIsStillOnWhenASessionComesBack() async throws {
+        let fixture = try makeTestAppModel(transcripts: ["session-1.jsonl": fourMessageTranscript])
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        await model.start()
+        model.selectedSessionID = "session-1"
+        try await waitUntil { model.transcriptMessages.count == 4 }
+        model.setLiveReadEnabled(true)
+
+        try FileManager.default.removeItem(at: url("session-1", in: fixture))
+        await model.refreshSessions()
+        #expect(model.sessions.isEmpty)
+
+        try (fourMessageTranscript + reply("while-away", session: "session-1", secondsFromNow: 0))
+            .write(to: url("session-1", in: fixture), atomically: true, encoding: .utf8)
+        await model.refreshSessions()
+        #expect(model.liveReadSessionIDs == ["session-1"])
+        // What it says on its return is read, what came before is not.
+        try await waitUntil { !fixture.fakeDriver.startedRequests.isEmpty }
+        #expect(fixture.fakeDriver.startedRequests.map(\.messageID) == ["while-away"])
+        #expect(model.speechController.queue.isEmpty)
+    }
+
+    @Test
+    @MainActor
+    func sessionTurnedOffByTheUserStaysOffWhenItComesBack() async throws {
+        let fixture = try makeTestAppModel(transcripts: ["session-1.jsonl": fourMessageTranscript])
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        let spy = LiveSpeakToastPresenterSpy()
+        model.toastPresenter = spy
+        model.autoLiveSpeakNewSessions = true
+        await model.start()
+
+        let transcript = fourMessageTranscript.replacingOccurrences(of: "session-1", with: "session-2")
+        try transcript.write(to: url("session-2", in: fixture), atomically: true, encoding: .utf8)
+        await model.refreshSessions()
+        let turnOff = try #require(spy.turnOffActions.first)
+        turnOff()
+
+        try FileManager.default.removeItem(at: url("session-2", in: fixture))
+        await model.refreshSessions()
+        try transcript.write(to: url("session-2", in: fixture), atomically: true, encoding: .utf8)
+        await model.refreshSessions()
+        #expect(model.liveReadSessionIDs.isEmpty)
+        #expect(spy.presentedSessions.count == 1)
+    }
+
+    // A Codex conversation is only noticed on the next poll, by which time it
+    // may have answered. The same goes for a Claude session with a quick reply.
+    @Test
+    @MainActor
+    func newSessionThatHasAlreadyRepliedIsReadAloud() async throws {
+        let fixture = try makeTestAppModel(transcripts: ["session-1.jsonl": fourMessageTranscript])
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        model.autoLiveSpeakNewSessions = true
+        await model.start()
+
+        try (reply("copied-history", session: "session-2", secondsFromNow: -3_600)
+            + reply("quick-reply", session: "session-2", secondsFromNow: 0))
+            .write(to: url("session-2", in: fixture), atomically: true, encoding: .utf8)
+        await model.refreshSessions()
+        try await waitUntil { !fixture.fakeDriver.startedRequests.isEmpty }
+        #expect(fixture.fakeDriver.startedRequests.map(\.messageID) == ["quick-reply"])
+        #expect(model.speechController.queue.isEmpty)
+    }
+
+    @Test
+    @MainActor
+    func turningOnLiveSpeakDuringAReloadDoesNotReadTheBacklog() async throws {
+        let fixture = try makeTestAppModel(transcripts: ["session-1.jsonl": fourMessageTranscript])
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        await model.start()
+        model.selectedSessionID = "session-1"
+        try await waitUntil { model.transcriptMessages.count == 4 }
+        model.selectedSessionID = nil
+
+        try (fourMessageTranscript
+            + reply("missed-1", session: "session-1", secondsFromNow: -20)
+            + reply("missed-2", session: "session-1", secondsFromNow: -10))
+            .write(to: url("session-1", in: fixture), atomically: true, encoding: .utf8)
+        // The rows from last time are on screen while the file is read again.
+        model.selectedSessionID = "session-1"
+        model.setLiveReadEnabled(true)
+        try await waitUntil { model.transcriptMessages.count == 6 }
+        #expect(model.speechController.currentMessageID == nil)
+        #expect(model.speechController.queue.isEmpty)
+    }
+
+    @Test
+    @MainActor
+    func liveSpeakRecoversFromAnyWatcherFailure() async throws {
+        let fixture = try makeTestAppModel(transcripts: ["session-1.jsonl": fourMessageTranscript])
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        await model.start()
+        model.selectedSessionID = "session-1"
+        try await waitUntil { model.transcriptMessages.count == 4 }
+        model.setLiveReadEnabled(true)
+        model.selectedSessionID = nil
+        #expect(fixture.liveReadWatcher.startCount == 1)
+
+        fixture.liveReadWatcher.emitFailure(.openFailed(fileName: "session-1.jsonl", errorNumber: EMFILE))
+        await model.refreshSessions()
+        #expect(fixture.liveReadWatcher.startCount == 2)
+    }
+
+    @Test
+    @MainActor
+    func loadErrorStaysDismissedAndGoesAwayOnceLoadingWorks() async throws {
+        let fixture = try makeTestAppModel()
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        func setReadable(_ readable: Bool) throws {
+            try FileManager.default.setAttributes(
+                [.posixPermissions: readable ? 0o755 : 0o000],
+                ofItemAtPath: fixture.projectsRoot.path
+            )
+        }
+        defer { try? setReadable(true) }
+
+        try setReadable(false)
+        await model.start()
+        #expect(model.errorMessage != nil)
+        model.dismissErrorMessage()
+        await model.refreshSessions()
+        #expect(model.errorMessage == nil)
+
+        try setReadable(true)
+        await model.refreshSessions()
+        try setReadable(false)
+        await model.refreshSessions()
+        #expect(model.errorMessage != nil)
+        try setReadable(true)
+        await model.refreshSessions()
+        #expect(model.errorMessage == nil)
+    }
+
     // MARK: - Auto Live Speak for new sessions
 
     @Test

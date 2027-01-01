@@ -730,7 +730,8 @@ final class AppModel {
         // one session can auto-speak — otherwise a cold start with
         // several live sources would leave the first message anonymous.
         speechController.shouldAttributeFirstUtteranceProvider = { [weak self] in
-            (self?.liveReadSessionIDs.count ?? 0) > 1
+            guard let self else { return false }
+            return self.sessions.count { self.liveReadSessionIDs.contains($0.id) } > 1
         }
 
         speechController.rewriteFailureHandler = { [weak self] reason in
@@ -951,9 +952,11 @@ final class AppModel {
 
         if isEnabled {
             guard !liveReadSessionIDs.contains(selectedSessionID) else { return }
-            let isColdLoading = transcriptState.isLoading(for: selectedSessionID)
-                && transcriptMessages.isEmpty
-            if !isColdLoading {
+            if transcriptState.isLoading(for: selectedSessionID) {
+                // Rows already on screen are from the last visit. Going by
+                // those would make everything since then new.
+                knownAssistantMessageIDsBySession[selectedSessionID] = nil
+            } else {
                 let assistantMessages = transcriptMessages.filter(\.isAssistant)
                 knownAssistantMessageIDsBySession[selectedSessionID] = Set(
                     assistantMessages.map(\.id)
@@ -970,6 +973,7 @@ final class AppModel {
                     )
                 }
             }
+            sessionsTurnedOffByUser.remove(selectedSessionID)
             liveReadSessionIDs.insert(selectedSessionID)
         } else {
             disableLiveRead(for: selectedSessionID)
@@ -984,6 +988,7 @@ final class AppModel {
     // Drains even when the session is already gone from the live set: it may
     // have closed with messages still queued.
     func disableLiveRead(for sessionID: SessionSummary.ID) {
+        sessionsTurnedOffByUser.insert(sessionID)
         if liveReadSessionIDs.contains(sessionID) {
             liveReadSessionIDs.remove(sessionID)
         }
@@ -1107,6 +1112,7 @@ final class AppModel {
     @ObservationIgnored private var sessionsRefreshRequestedAgain = false
 
     private func performSessionsRefresh() async {
+        let passStartedAt = Date()
         let existingSessions = sessionsState.sessions
 
         // The Claude side is live-only: the sidebar shows conversations
@@ -1167,8 +1173,17 @@ final class AppModel {
         if aggregated.isEmpty, !failures.isEmpty {
             let message = sessionLoadErrorMessage(failures: failures)
             sessionsState = .failed(existingSessions, message: message)
-            errorMessage = message
+            // Said once: this runs every few seconds, and a dismissed banner
+            // should stay dismissed.
+            if message != reportedLoadError {
+                errorMessage = message
+                reportedLoadError = message
+            }
             return
+        }
+        if let reportedLoadError {
+            if errorMessage == reportedLoadError { errorMessage = nil }
+            self.reportedLoadError = nil
         }
 
         // Merge sort by last VISIBLE activity descending — gives the
@@ -1206,24 +1221,12 @@ final class AppModel {
         }
 
         let currentSessionIDs = Set(loadedSessions.map(\.id))
-        transcriptMessagesBySession = transcriptMessagesBySession.filter { currentSessionIDs.contains($0.key) }
-        knownAssistantMessageIDsBySession = knownAssistantMessageIDsBySession.filter { currentSessionIDs.contains($0.key) }
-        assistantTimestampFrontierBySession = assistantTimestampFrontierBySession.filter { currentSessionIDs.contains($0.key) }
-        lastSeenModifiedAtBySession = lastSeenModifiedAtBySession.filter { currentSessionIDs.contains($0.key) }
+        forgetWhatIsStale(about: existingSessions.filter { !currentSessionIDs.contains($0.id) })
 
-        // Drop any Live Speak sessions that disappeared from the
-        // sidebar (deleted, aged out of the lookback window). Assigning
-        // only when it actually shrank avoids a needless reconcile.
-        let survivingLiveReadIDs = liveReadSessionIDs.intersection(currentSessionIDs)
-        if survivingLiveReadIDs != liveReadSessionIDs {
-            liveReadSessionIDs = survivingLiveReadIDs
-        }
-
-        // After sessionsState is committed (reconcileLiveReadWatchers
-        // reads `sessions`, so newcomers must already be in it) and
-        // after the surviving-IDs cleanup (so a fresh insert isn't
-        // immediately intersected away).
+        // After sessionsState is committed: reconcileLiveReadWatchers
+        // reads `sessions`, so newcomers must already be in it.
         autoEnableLiveSpeak(for: newcomers)
+        previousRefreshStartedAt = passStartedAt
 
         // Every pass, not only the selected branch: live-read watchers
         // that died on ENOENT (transcript not written yet) removed
@@ -1247,21 +1250,40 @@ final class AppModel {
     // like a newcomer on the recovery tick, but it also shouldn't
     // burn the baseline.
     @ObservationIgnored private var hasBaselinedSessionList = false
+    @ObservationIgnored private var previousRefreshStartedAt = Date()
+    // Live Speak was on and the user turned it off, so auto Live Speak leaves
+    // the session alone from then on.
+    @ObservationIgnored private var sessionsTurnedOffByUser: Set<SessionSummary.ID> = []
+    @ObservationIgnored private var reportedLoadError: String?
+
+    // A session leaves the sidebar when Claude quits or a Codex conversation
+    // has been idle for an hour, and often comes back. Whether it is read aloud
+    // is the user's choice and outlives that; so does the place reached in it,
+    // without which its next reply would count as history.
+    //
+    // A Codex conversation that returns is the same one, so it isn't new to
+    // auto Live Speak. A Claude session that returns was started again.
+    private func forgetWhatIsStale(about departed: [SessionSummary]) {
+        for session in departed {
+            transcriptMessagesBySession[session.id] = nil
+            if !liveReadSessionIDs.contains(session.id) {
+                knownAssistantMessageIDsBySession[session.id] = nil
+                assistantTimestampFrontierBySession[session.id] = nil
+            }
+            if session.source == .claude {
+                lastSeenModifiedAtBySession[session.id] = nil
+            }
+        }
+    }
 
     // Auto-start Live Speak for sessions that just entered the sidebar
-    // (setting-gated), and surface the undo toast for each. The
-    // known-assistant set is deliberately left unseeded: the first
-    // successful transcript load initializes it WITHOUT enqueueing
-    // (previousIDs == nil in refreshTranscript), so a resumed session
-    // never replays history — only messages arriving after that first
-    // load are spoken. For a brand-new session the first load lands
-    // before any assistant reply exists (the user's prompt creates the
-    // JSONL), seeding an empty set, so the first reply still speaks.
-    // When the transcript doesn't exist yet that first load can lose the
-    // race: the watcher only re-arms on the next poll, and a quick reply is
-    // on disk by then and would be seeded silently. So those sessions are
-    // seeded here, with the frontier at session start to keep any history
-    // copied in by a resume or fork quiet.
+    // (setting-gated), and surface the undo toast for each.
+    //
+    // A newcomer may already have replied: a Codex conversation is only
+    // noticed on the next poll, and a quick answer can beat the first load of
+    // any transcript. So everything since the previous refresh, which didn't
+    // see the session, is new. Anything older is history that a resume or fork
+    // brought along, and stays quiet.
     private func autoEnableLiveSpeak(for newcomers: [SessionSummary]) {
         guard hasBaselinedSessionList else {
             hasBaselinedSessionList = true
@@ -1269,14 +1291,14 @@ final class AppModel {
         }
         guard autoLiveSpeakNewSessions else { return }
 
-        let toEnable = newcomers.filter { !liveReadSessionIDs.contains($0.id) }
+        let toEnable = newcomers.filter {
+            !liveReadSessionIDs.contains($0.id) && !sessionsTurnedOffByUser.contains($0.id)
+        }
         guard !toEnable.isEmpty else { return }
 
-        for session in toEnable
-        where knownAssistantMessageIDsBySession[session.id] == nil
-            && !FileManager.default.fileExists(atPath: session.transcriptURL.path) {
+        for session in toEnable {
             knownAssistantMessageIDsBySession[session.id] = []
-            assistantTimestampFrontierBySession[session.id] = session.modifiedAt ?? Date()
+            assistantTimestampFrontierBySession[session.id] = previousRefreshStartedAt
         }
         liveReadSessionIDs.formUnion(toEnable.map(\.id))
         for session in toEnable {
@@ -1525,6 +1547,8 @@ final class AppModel {
             guard let session = sessions.first(where: { $0.id == sessionID }) else { continue }
             let transcriptURL = session.transcriptURL
             let watcher = liveReadWatcherFactory()
+            // Before starting it, which can fail on the spot.
+            liveReadWatchers[sessionID] = watcher
             watcher.startWatching(
                 fileURL: transcriptURL,
                 onChange: { [weak self] in
@@ -1533,24 +1557,16 @@ final class AppModel {
                 },
                 onFailure: { [weak self] error in
                     guard let self else { return }
-                    // A brand-new session's JSONL may not exist yet
-                    // (auto-enabled at registry appearance, before the
-                    // first prompt is written). The watcher's ENOENT
-                    // retries are tuned for the atomic-rename race,
-                    // not file creation — so treat terminal ENOENT as
-                    // "not yet": drop the dead watcher and let the
-                    // next refreshSessions pass re-arm it, mirroring
-                    // how the selected watcher re-arms via
-                    // updateSelectedTranscriptObservation on the poll.
-                    // (Terminal ENOENT arrives async from the retry
-                    // task, never synchronously inside startWatching,
-                    // so mutating the maps here can't corrupt the
-                    // reconcile loop below.)
+                    // A failed watcher is dead. Dropping it lets the next
+                    // refreshSessions pass set up another, so nothing that
+                    // passes (no more file handles, no permission yet) ends
+                    // Live Speak for good.
+                    self.liveReadWatchers.removeValue(forKey: sessionID)?.stop()
+                    // Expected for a brand-new session, whose JSONL appears
+                    // with the first prompt: the watcher's own retries only
+                    // cover a file being replaced.
                     if case let .openFailed(_, errorNumber) = error, errorNumber == ENOENT {
-                        self.liveReadWatchers[sessionID]?.stop()
-                        self.liveReadWatchers.removeValue(forKey: sessionID)
-                        self.liveReadRefreshTasks[sessionID]?.cancel()
-                        self.liveReadRefreshTasks.removeValue(forKey: sessionID)
+                        self.liveReadRefreshTasks.removeValue(forKey: sessionID)?.cancel()
                         self.logger.debug(
                             "Transcript not present yet for \(transcriptURL.path, privacy: .public); live-read watcher re-arms on next refresh"
                         )
@@ -1561,7 +1577,6 @@ final class AppModel {
                     )
                 }
             )
-            liveReadWatchers[sessionID] = watcher
             // Catch up any messages that arrived between a previous
             // watcher stopping and this one starting. Idempotent —
             // knownAssistantMessageIDsBySession filters already-seen IDs.
