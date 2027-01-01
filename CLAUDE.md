@@ -273,6 +273,14 @@ Sources/
   conversation doesn't.
   See: [AppModel.swift](Sources/Stores/AppModel.swift)
 
+- **The file watcher reports every file once when it starts watching it.**
+  No event announces what a file already holds, and it may hold unread
+  messages: a transcript can appear late, be replaced, or move to another
+  project folder mid-session (Claude Code marks that with `relocated`
+  records). Asking for the path already being watched does nothing, so the
+  5 s poll doesn't trigger reloads.
+  See: [TranscriptFileWatcher.swift](Sources/Services/TranscriptFileWatcher.swift)
+
 - **The Live Speak toast is a non-activating NSPanel whose screen is
   chosen by MOUSE LOCATION, not `NSScreen.main`.** Hard requirements:
   render over other apps' full-screen spaces on the display the user

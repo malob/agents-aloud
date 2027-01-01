@@ -45,19 +45,50 @@ struct TranscriptFileWatcherTests {
             }
         )
 
+        let countBeforeReplacement = recorder.changeCount
+
+        // Nothing is written after the replacement, so only the watcher's own
+        // announcement can report what the new file already holds.
         try fileManager.moveItem(at: watchedFileURL, to: oldFileURL)
         try "replacement".write(to: watchedFileURL, atomically: true, encoding: .utf8)
+        try await waitUntil { recorder.changeCount > countBeforeReplacement }
 
-        // Poke the new file repeatedly until the watcher's rearm takes
-        // hold. If rearm already happened, the first append fires onChange;
-        // if not, subsequent appends catch the newly-armed watcher.
-        try await waitUntil(timeout: .seconds(2)) {
-            try? append(" more", to: watchedFileURL)
-            return recorder.changeCount > 0 || !recorder.failures.isEmpty
+        let countAfterReplacement = recorder.changeCount
+        try append(" more", to: watchedFileURL)
+        try await waitUntil { recorder.changeCount > countAfterReplacement }
+        #expect(recorder.failures.isEmpty)
+    }
+
+    // A session's transcript can move to another folder. The first poll to
+    // notice starts watching the new path, which may hold unseen messages.
+    // Every later poll asks for the same path again and must stay quiet.
+    @Test
+    @MainActor
+    func eachNewlyWatchedPathIsAnnouncedExactlyOnce() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentsAloud-TranscriptFileWatcherTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let watcher = TranscriptFileWatcher()
+        let recorder = WatcherRecorder()
+        defer {
+            watcher.stop()
+            try? FileManager.default.removeItem(at: directory)
         }
 
+        for (index, name) in ["before.jsonl", "after.jsonl"].enumerated() {
+            let url = directory.appendingPathComponent(name, isDirectory: false)
+            try "already here".write(to: url, atomically: false, encoding: .utf8)
+            for _ in 0..<3 {
+                watcher.startWatching(
+                    fileURL: url,
+                    onChange: { recorder.recordChange() },
+                    onFailure: { recorder.recordFailure($0) }
+                )
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(recorder.changeCount == index + 1)
+        }
         #expect(recorder.failures.isEmpty)
-        #expect(recorder.changeCount > 0)
     }
 
     @Test
